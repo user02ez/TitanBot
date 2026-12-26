@@ -1,8 +1,8 @@
 import { existsSync, readFileSync } from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
+import { logger } from '../../utils/logger.js';
 
-const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+// Lavalink's documented example password. Anyone could use a server that keeps it.
+const PUBLIC_DEFAULT_PASSWORD = 'youshallnotpass';
 
 function parseBoolean(value, defaultValue = false) {
     if (value === undefined || value === null || value === '') {
@@ -36,10 +36,8 @@ function parseNodesPayload(parsed) {
 }
 
 function loadNodesFromFile() {
-    const nodesFile = process.env.LAVALINK_NODES_FILE?.trim()
-        || path.join(projectRoot, 'lavalink', 'nodes.json');
-
-    if (!existsSync(nodesFile)) {
+    const nodesFile = process.env.LAVALINK_NODES_FILE?.trim();
+    if (!nodesFile || !existsSync(nodesFile)) {
         return null;
     }
 
@@ -51,29 +49,33 @@ function loadNodesFromFile() {
     }
 }
 
-export function getLavalinkNodes() {
-    const fromJson = parseNodesFromEnv();
-    if (fromJson?.length) {
-        return fromJson;
+function loadNodeFromEnv() {
+    const host = process.env.LAVALINK_HOST?.trim();
+    if (!host) {
+        return [];
     }
-
-    const fromFile = loadNodesFromFile();
-    if (fromFile?.length) {
-        return fromFile;
-    }
-
-    const host = process.env.LAVALINK_HOST || 'localhost';
-    const port = Number(process.env.LAVALINK_PORT || 2333);
-    const password = process.env.LAVALINK_PASSWORD || 'youshallnotpass';
-    const secure = parseBoolean(process.env.LAVALINK_SECURE, false);
 
     return [{
         host,
-        port,
-        password,
-        secure,
+        port: Number(process.env.LAVALINK_PORT || 2333),
+        password: process.env.LAVALINK_PASSWORD?.trim(),
+        secure: parseBoolean(process.env.LAVALINK_SECURE, false),
         name: process.env.LAVALINK_NAME || 'Main',
     }];
+}
+
+/** Only nodes the owner configured. There is no public server or password to fall back to. */
+export function getLavalinkNodes() {
+    const candidates = [parseNodesFromEnv(), loadNodesFromFile(), loadNodeFromEnv()];
+    const nodes = candidates.find((list) => list?.length) || [];
+
+    return nodes.filter((node) => {
+        if (node?.password && node.password !== PUBLIC_DEFAULT_PASSWORD) {
+            return true;
+        }
+        logger.error(`Lavalink node ${node?.name || node?.host} skipped: set a private password for it.`);
+        return false;
+    });
 }
 
 export const lavalinkConfig = {

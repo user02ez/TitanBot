@@ -113,22 +113,22 @@ TitanBot is fully containerized for easy deployment.
 
 The bot needs PostgreSQL. If it cannot connect at startup it exits with an error, and Compose restarts it until the database is back. If the database goes away while the bot is running, commands report the failure instead of losing data, and work again once it returns. Docker marks the container unhealthy in the meantime but does not restart it.
 
-This starts the bot and PostgreSQL. The compose file sets `POSTGRES_SSL=false` and `AUTO_MIGRATE=true` for the bundled database. Music uses public Lavalink v4 nodes from `lavalink/nodes.json` by default.
+This starts the bot and PostgreSQL. The compose file sets `POSTGRES_SSL=false` and `AUTO_MIGRATE=true` for the bundled database. Music stays off until you configure a Lavalink server (see below).
 
 ### Music
 
 Music uses [Lavalink v4](https://github.com/lavalink-devs/Lavalink) via [Riffy](https://github.com/riffy-rb/riffy), similar to [Musicify](https://github.com/codebymitch/Musicify).
 
-1. By default, the bot loads multiple public v4 SSL nodes from [`lavalink/nodes.json`](lavalink/nodes.json) (sourced from [lavalink.darrennathanael.com](https://lavalink.darrennathanael.com/SSL/Lavalink-SSL/)). Edit that file to add or remove nodes.
-2. To self-host Lavalink instead, run `docker compose --profile local-lavalink up -d` and set single-node env vars in `.env`:
+1. The bot only uses Lavalink servers you configure. There are no public servers by default: their operators can see what your server plays and can go away at any time.
+2. To run Lavalink on the same machine, set these in `.env` with your own long random password, then run `docker compose --profile local-lavalink up -d`:
    ```env
    LAVALINK_HOST=lavalink
    LAVALINK_PORT=2333
-   LAVALINK_PASSWORD=youshallnotpass
+   LAVALINK_PASSWORD=
    LAVALINK_SECURE=false
    ```
-   Remove or rename `lavalink/nodes.json` so the bot falls back to those env vars.
-3. Override nodes inline with `LAVALINK_NODES` (JSON array) or point at another file with `LAVALINK_NODES_FILE`.
+   For a server on another machine, set `LAVALINK_HOST` to its private network address (for example over WireGuard or Tailscale). Do not open port 2333 to the internet. The bot refuses an empty password and Lavalink's example password, `youshallnotpass`.
+3. For several servers, set `LAVALINK_NODES` (a JSON array) or point `LAVALINK_NODES_FILE` at a JSON file.
 4. Use `/play <song>` from a voice channel, or `/join` to connect without playing. Prefix shortcuts: `join`, `np`, `leave`, `pause`, `resume`, `skip`, `stop`, `volume <0-100>`, or `music <subcommand>`. Use `/nowplaying` and `/queue` for status; `/music` for loop, shuffle, seek, and other controls.
 
 ### Using GitHub Container Registry
