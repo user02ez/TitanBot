@@ -46,3 +46,9 @@ test('every /ban choice is within the 7 days Discord allows', () => {
     const { choices } = ban.data.toJSON().options.find(({ name }) => name === 'delete_message_seconds');
     assert.ok(choices.every(({ value }) => value >= 0 && value <= 604800));
 });
+
+test('the ban service never asks Discord for more than 7 days or less than nothing', async () => {
+    for (const [asked, sent] of [[-5, 0], [0, 0], [3600, 3600], [604800, 604800], [604801, 604800], [1e12, 604800], [90.7, 90], [NaN, 0], ['x', 0]]) {
+        assert.equal((await runBan({ seconds: asked }))[0].deleteMessageSeconds, sent, String(asked));
+    }
+});

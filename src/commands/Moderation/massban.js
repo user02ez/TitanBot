@@ -2,7 +2,7 @@ import { SlashCommandBuilder, PermissionFlagsBits, MessageFlags } from 'discord.
 import { createEmbed, successEmbed, warningEmbed } from '../../utils/embeds.js';
 import { logModerationAction } from '../../utils/moderation.js';
 import { logger } from '../../utils/logger.js';
-import { ModerationService } from '../../services/moderation/moderationService.js';
+import { ModerationService, clampDeleteMessageSeconds } from '../../services/moderation/moderationService.js';
 import { TitanBotError, replyUserError, ErrorTypes } from '../../utils/errorHandler.js';
 
 import { InteractionHelper } from '../../utils/interactionHelper.js';
@@ -108,7 +108,7 @@ export default {
 
                     await interaction.guild.members.ban(userId, {
                         reason: reason,
-                        deleteMessageSeconds: deleteDays * 24 * 60 * 60
+                        deleteMessageSeconds: clampDeleteMessageSeconds(deleteDays * 24 * 60 * 60)
                     });
 
                     results.successful.push({
