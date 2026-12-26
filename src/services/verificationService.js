@@ -6,6 +6,7 @@ import { logger } from '../utils/logger.js';
 import { getGuildConfig, setGuildConfig } from './config/guildConfig.js';
 import { createError, ErrorTypes } from '../utils/errorHandler.js';
 import { insertVerificationAudit } from '../utils/database.js';
+import { getRoleGrantProblem } from '../utils/roleSafety.js';
 import { ensureTypedServiceError } from '../utils/serviceErrorBoundary.js';
 
 const verificationCooldowns = new Map();
@@ -86,6 +87,17 @@ export async function verifyUser(client, guildId, userId, options = {}) {
                 roleId: verifiedRole.id,
                 roleName: verifiedRole.name,
             };
+        }
+
+        // Checked again here: the role may have gained permissions since setup.
+        const problem = getRoleGrantProblem(verifiedRole);
+        if (problem) {
+            throw createError(
+                `Verified role refused: ${problem}`,
+                ErrorTypes.CONFIGURATION,
+                "The verified role is not set up safely, so I can't give it out. Please tell a server admin.",
+                { guildId, roleId: verifiedRole.id }
+            );
         }
 
         await checkVerificationCooldown(userId, guildId, defaultCooldownMs);
@@ -214,9 +226,10 @@ export async function autoVerifyOnJoin(client, guild, member, verificationConfig
 
         const verifiedRole = guild.roles.cache.get(autoVerifyRoleId);
 
-        const canAssign = await validateBotCanAssignRole(guild, verifiedRole.id);
+        const problem = getRoleGrantProblem(verifiedRole);
+        const canAssign = !problem && await validateBotCanAssignRole(guild, verifiedRole.id);
         if (!canAssign) {
-            logger.warn('Cannot auto-verify: bot cannot assign role', {
+            logger.warn(`Cannot auto-verify: ${problem ?? 'bot cannot assign role'}`, {
                 guildId: guild.id,
                 userId: member.id,
                 roleId: verifiedRole.id

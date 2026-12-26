@@ -21,6 +21,7 @@ import { logger } from '../../../utils/logger.js';
 import { TitanBotError, ErrorTypes, handleInteractionError, replyUserError } from '../../../utils/errorHandler.js';
 import { getGuildConfig, setGuildConfig } from '../../../services/config/guildConfig.js';
 import { getWelcomeConfig } from '../../../utils/database.js';
+import { getRoleGrantProblem } from '../../../utils/roleSafety.js';
 import { botHasPermission } from '../../../utils/permissionGuard.js';
 import {
     getVerificationPanelStatus,
@@ -526,22 +527,9 @@ async function handleRole(selectInteraction, rootInteraction, cfg, guildId, clie
     roleCollector.on('collect', async roleInteraction => {
         await roleInteraction.deferUpdate();
         const role = roleInteraction.roles.first();
-        const guild = rootInteraction.guild;
-        const botMember = guild.members.me;
-
-        if (role.id === guild.id || role.managed) {
-            await replyUserError(roleInteraction, {
-                type: ErrorTypes.VALIDATION,
-                message: 'Please choose a normal assignable role (not @everyone or a bot-managed role).',
-            });
-            return;
-        }
-
-        if (role.position >= botMember.roles.highest.position) {
-            await replyUserError(roleInteraction, {
-                type: ErrorTypes.PERMISSION,
-                message: 'The verified role must be below my highest role in the server role hierarchy.',
-            });
+        const problem = getRoleGrantProblem(role);
+        if (problem) {
+            await replyUserError(roleInteraction, { type: ErrorTypes.VALIDATION, message: problem });
             return;
         }
 

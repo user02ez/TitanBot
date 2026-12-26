@@ -1,5 +1,5 @@
 import { logger } from '../../utils/logger.js';
-import { getRoleGrantProblem } from '../../utils/roleSafety.js';
+import { getRoleGrantProblem, grantRoleIfSafe, isDangerousRole } from '../../utils/roleSafety.js';
 import { getLevelingConfig, getUserLevelData, saveLevelingConfig } from './leveling.js';
 
 import { getUserLevelPrefix } from '../../utils/database/keys.js';
@@ -26,12 +26,11 @@ async function listLevelUserIds(client, guildId) {
     return [...userIds];
 }
 
-async function tryAwardRole(member, roleId, level) {
+export async function tryAwardRole(member, roleId, level) {
     const role = member.guild.roles.cache.get(roleId) || (await member.guild.roles.fetch(roleId).catch(() => null));
     if (!role || member.roles.cache.has(roleId)) return false;
 
-    await member.roles.add(role, `Level ${level} reward (startup sync)`);
-    return true;
+    return grantRoleIfSafe(member, role, `Level ${level} reward (startup sync)`);
 }
 
 export async function reconcileLevelRoles(client, guildId = null) {
@@ -61,12 +60,12 @@ export async function reconcileLevelRoles(client, guildId = null) {
             for (const [level, roleId] of Object.entries(rewards)) {
                 const role =
                     guild.roles.cache.get(roleId) || (await guild.roles.fetch(roleId).catch(() => null));
-                if (!role) {
+                if (!role || isDangerousRole(role)) {
                     delete rewards[level];
                     configChanged = true;
                     summary.prunedRewardEntries += 1;
                     logger.warn(
-                        `Removed missing level ${level} reward role ${roleId} from config in guild ${guild.id}`,
+                        `Removed ${role ? 'dangerous' : 'missing'} level ${level} reward role ${roleId} from config in guild ${guild.id}`,
                     );
                 }
             }
@@ -76,7 +75,8 @@ export async function reconcileLevelRoles(client, guildId = null) {
                 await saveLevelingConfig(client, guild.id, cfg);
             }
 
-            // Left in the config so staff can fix the role, but not handed out.
+            // Managed by Discord or too high for the bot: left in the config so staff
+            // can move the role, but not handed out.
             for (const [level, roleId] of Object.entries(rewards)) {
                 const problem = getRoleGrantProblem(guild.roles.cache.get(roleId));
                 if (problem) {

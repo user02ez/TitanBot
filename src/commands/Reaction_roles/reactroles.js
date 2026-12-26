@@ -5,7 +5,7 @@ import { logger } from '../../utils/logger.js';
 import { createError, TitanBotError, ErrorTypes, replyUserError } from '../../utils/errorHandler.js';
 import { InteractionHelper } from '../../utils/interactionHelper.js';
 import { createReactionRoleMessage, getAllReactionRoleMessages, deleteReactionRoleMessage } from '../../services/reactionRoleService.js';
-import { hasDangerousPermissions } from '../../utils/roleSafety.js';
+import { isDangerousRole } from '../../utils/roleSafety.js';
 import { logEvent, EVENT_TYPES } from '../../services/loggingService.js';
 import {
     getReactionRolePanelStatus,
@@ -210,7 +210,7 @@ async function handleSetup(interaction) {
                 continue;
             }
             
-            if (hasDangerousPermissions(role)) {
+            if (isDangerousRole(role)) {
                 roleValidationErrors.push(`**${role.name}** - This role has dangerous permissions (Administrator, Manage Server, etc.)`);
                 continue;
             }
@@ -812,7 +812,7 @@ async function handleAddRole(selectInteraction, rootInteraction, panelData, guil
             });
             return;
         }
-        if (hasDangerousPermissions(role)) {
+        if (isDangerousRole(role)) {
             await replyUserError(roleInteraction, {
                 type: ErrorTypes.PERMISSION,
                 message: 'That role has sensitive permissions (Administrator, Manage Server, etc.) and cannot be used.',

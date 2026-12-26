@@ -10,7 +10,8 @@ export const DANGEROUS_PERMISSIONS = [
     'KickMembers',
 ];
 
-export function hasDangerousPermissions(role) {
+/** True if holding this role would give someone power over the server or its members. */
+export function isDangerousRole(role) {
     return DANGEROUS_PERMISSIONS.some((permission) => role?.permissions?.has(permission));
 }
 
@@ -26,7 +27,7 @@ export function getRoleGrantProblem(role) {
     if (role.id === role.guild.id || role.managed) {
         return 'That role is managed by Discord or an integration, so I cannot assign it.';
     }
-    if (hasDangerousPermissions(role)) {
+    if (isDangerousRole(role)) {
         return 'For security reasons, roles with administrator, server, role, channel, webhook, ban or kick permissions cannot be handed out automatically.';
     }
 

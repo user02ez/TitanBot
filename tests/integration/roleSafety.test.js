@@ -4,10 +4,12 @@ import { Collection, PermissionFlagsBits, PermissionsBitField } from 'discord.js
 import autorole from '../../src/commands/Welcome/autorole.js';
 import guildMemberAdd from '../../src/events/guildMemberAdd.js';
 import { addXp } from '../../src/services/leveling/xpSystem.js';
+import { autoVerifyOnJoin, verifyUser } from '../../src/services/verificationService.js';
+import { getGuildConfig, setGuildConfig } from '../../src/services/config/guildConfig.js';
 import { getLevelingConfig, saveLevelingConfig } from '../../src/services/leveling/leveling.js';
-import { reconcileLevelRoles } from '../../src/services/leveling/levelRoleSyncService.js';
+import { reconcileLevelRoles, tryAwardRole } from '../../src/services/leveling/levelRoleSyncService.js';
 import { getWelcomeConfig, pgDb, updateWelcomeConfig } from '../../src/utils/database.js';
-import { getRoleGrantProblem } from '../../src/utils/roleSafety.js';
+import { DANGEROUS_PERMISSIONS, getRoleGrantProblem, isDangerousRole } from '../../src/utils/roleSafety.js';
 import { connectTestDatabase } from '../helpers/database.js';
 import { fakeGuild, fakeInteraction, replyText } from '../helpers/discord.js';
 
@@ -39,7 +41,7 @@ beforeEach(async () => {
     };
     const cache = new Collection(Object.values(roles).map((entry) => [entry.id, entry]));
     guild.roles = { cache, fetch: async (id) => cache.get(id) ?? null };
-    guild.members.me = { id: '1', roles: { highest: { position: BOT_POSITION } } };
+    guild.members.me = { id: '1', roles: { highest: { position: BOT_POSITION } }, permissions: new PermissionsBitField(PermissionsBitField.All) };
     client = { db, guilds: { cache: new Map([[GUILD, guild]]), fetch: async () => guild } };
     const added = [];
     member = {
@@ -57,6 +59,13 @@ test('only a harmless role below the bot can be handed out', () => {
     assert.equal(getRoleGrantProblem(roles.safe), null);
     for (const name of unsafe) assert.ok(getRoleGrantProblem(roles[name]), name);
     assert.ok(getRoleGrantProblem(null));
+});
+
+test('every dangerous permission makes a role dangerous, on its own', () => {
+    for (const name of DANGEROUS_PERMISSIONS) {
+        assert.equal(isDangerousRole({ permissions: new PermissionsBitField(name) }), true, name);
+    }
+    assert.equal(isDangerousRole({ permissions: new PermissionsBitField(['SendMessages', 'ViewChannel']) }), false);
 });
 
 async function addAutorole(role) {
@@ -84,7 +93,7 @@ test('a join never grants an auto-role that became unsafe after it was configure
     assert.deepEqual(member.added, [roles.safe.id]);
 });
 
-test('level rewards skip unsafe roles, both on level-up and in the startup sync', async () => {
+test('level rewards never grant unsafe roles, and the startup sync removes dangerous ones from the settings', async () => {
     const config = await getLevelingConfig(client, GUILD);
     const roleRewards = { 1: roles.admin.id, 2: roles.above.id, 3: roles.safe.id };
     await saveLevelingConfig(client, GUILD, { ...config, enabled: true, announceLevelUp: false, roleRewards });
@@ -95,5 +104,40 @@ test('level rewards skip unsafe roles, both on level-up and in the startup sync'
     member.added.length = 0;
     await reconcileLevelRoles(client);
     assert.deepEqual(member.added, [roles.safe.id]);
-    assert.deepEqual((await getLevelingConfig(client, GUILD)).roleRewards, roleRewards);
+    // The administrator role is gone for good. The one above the bot stays, so staff can move it.
+    assert.deepEqual((await getLevelingConfig(client, GUILD)).roleRewards, { 2: roles.above.id, 3: roles.safe.id });
+});
+
+test('the startup sync refuses a dangerous role even when asked directly', async () => {
+    assert.equal(await tryAwardRole(member, roles.admin.id, 1), false);
+    assert.deepEqual(member.added, []);
+    assert.equal(await tryAwardRole(member, roles.safe.id, 1), true);
+});
+
+async function useVerifiedRole(role) {
+    const config = await getGuildConfig(client, GUILD);
+    config.verification = { enabled: true, roleId: role.id, autoVerify: { enabled: false } };
+    await setGuildConfig(client, GUILD, config);
+}
+
+async function useAutoVerifyRole(role) {
+    const config = await getGuildConfig(client, GUILD);
+    config.verification = { enabled: false, autoVerify: { enabled: true, criteria: 'none', roleId: role.id } };
+    await setGuildConfig(client, GUILD, config);
+}
+
+test('verification refuses a role that became unsafe after setup', async () => {
+    for (const name of unsafe) {
+        await useVerifiedRole(roles[name]);
+        await assert.rejects(verifyUser(client, GUILD, MEMBER, { source: 'button_click' }), undefined, name);
+        await useAutoVerifyRole(roles[name]);
+        assert.equal((await autoVerifyOnJoin(client, guild, member, (await getGuildConfig(client, GUILD)).verification)).autoVerified, false, name);
+    }
+    assert.deepEqual(member.added, []);
+
+    await useVerifiedRole(roles.safe);
+    await verifyUser(client, GUILD, MEMBER, { source: 'button_click' });
+    await useAutoVerifyRole(roles.safe);
+    assert.equal((await autoVerifyOnJoin(client, guild, member, (await getGuildConfig(client, GUILD)).verification)).autoVerified, true);
+    assert.equal(member.added.length, 2);
 });
