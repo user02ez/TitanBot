@@ -49,9 +49,9 @@ export function buildAutomodRules(alertChannelId) {
 const SINGLE_RULE_TYPES = new Set([AutoModerationRuleTriggerType.MentionSpam, AutoModerationRuleTriggerType.Spam]);
 
 /** Decide what to create, update or leave to the owner. Rules made by anyone else are never changed. */
-export function planAutomodChanges(existing, wanted) {
+export function planAutomodChanges(existing, wanted, botId) {
     return wanted.map((rule) => {
-        const own = existing.find((entry) => entry.name === rule.name && entry.trigger_type === rule.trigger_type);
+        const own = existing.find((entry) => entry.creator_id === botId && entry.name === rule.name && entry.trigger_type === rule.trigger_type);
         if (own) {
             return { action: 'update', id: own.id, rule };
         }

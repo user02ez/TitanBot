@@ -4,11 +4,9 @@
 // The bot needs Manage Server while this runs. You can remove it afterwards.
 import 'dotenv/config';
 import { REST } from '@discordjs/rest';
-import { Routes } from 'discord.js';
-import { buildAutomodRules, planAutomodChanges } from '../src/config/automodRules.js';
+import { setUpAutomod } from '../src/services/automodSetup.js';
 
 const args = process.argv.slice(2);
-const apply = args.includes('--apply');
 const channelId = args.find((arg) => /^\d{17,20}$/.test(arg));
 const { DISCORD_TOKEN, GUILD_ID } = process.env;
 
@@ -17,34 +15,15 @@ if (!channelId || !DISCORD_TOKEN || !GUILD_ID) {
     process.exit(1);
 }
 
-const rest = new REST({ version: '10' }).setToken(DISCORD_TOKEN);
-
 try {
-    const channel = await rest.get(Routes.channel(channelId));
-    if (channel.guild_id !== GUILD_ID) {
-        throw new Error(`Channel ${channelId} is not in the server GUILD_ID points to.`);
-    }
-
-    const plan = planAutomodChanges(await rest.get(Routes.guildAutoModerationRules(GUILD_ID)), buildAutomodRules(channelId));
-    console.log(`Alerts go to #${channel.name}.`);
-
-    for (const { action, id, rule, existingName } of plan) {
-        if (action === 'conflict') {
-            console.error(`SKIPPED ${rule.name}: Discord allows one rule of this type and "${existingName}" already exists. Delete or edit it in Server Settings.`);
-            process.exitCode = 1;
-            continue;
-        }
-        if (apply && action === 'create') {
-            await rest.post(Routes.guildAutoModerationRules(GUILD_ID), { body: rule });
-        } else if (apply) {
-            await rest.patch(Routes.guildAutoModerationRule(GUILD_ID, id), { body: rule });
-        }
-        console.log(`${apply ? 'Done' : 'Would'}: ${action} ${rule.name}`);
-    }
-
-    if (!apply) {
-        console.log('Nothing was changed. Run again with --apply to make these changes.');
-    }
+    const complete = await setUpAutomod({
+        rest: new REST({ version: '10' }).setToken(DISCORD_TOKEN),
+        guildId: GUILD_ID,
+        channelId,
+        apply: args.includes('--apply'),
+        log: console.log,
+    });
+    if (!complete) process.exitCode = 1;
 } catch (error) {
     console.error(`AutoMod setup failed: ${error.message}`);
     process.exitCode = 1;
