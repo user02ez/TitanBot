@@ -26,9 +26,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Unit tests
-        run: npm test
-
-      # Starts and removes its own PostgreSQL 15 container.
-      - name: Integration tests
-        run: npm run test:integration
+      # The integration tests start and remove their own PostgreSQL 15 container. They
+      # include upgrading a database made by upstream.
+      - name: Unit and integration tests
+        run: npm run test:all
