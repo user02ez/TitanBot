@@ -141,7 +141,7 @@ Music uses [Lavalink v4](https://github.com/lavalink-devs/Lavalink) via [Riffy](
    LAVALINK_SECURE=false
    ```
    For a server on another machine, set `LAVALINK_HOST` to its private network address (for example over WireGuard or Tailscale). Do not open port 2333 to the internet. The bot refuses an empty password and Lavalink's example password, `youshallnotpass`.
-3. For several servers, set `LAVALINK_NODES` (a JSON array) or point `LAVALINK_NODES_FILE` at a JSON file.
+3. For several servers, leave `LAVALINK_HOST` empty and set `LAVALINK_NODES` (a JSON array) or point `LAVALINK_NODES_FILE` at a JSON file. When `LAVALINK_HOST` is set, both are ignored. The startup log says which setting is in use.
 4. Use `/play <song>` from a voice channel, or `/join` to connect without playing. Prefix shortcuts: `join`, `np`, `leave`, `pause`, `resume`, `skip`, `stop`, `volume <0-100>`, or `music <subcommand>`. Use `/nowplaying` and `/queue` for status; `/music` for loop, shuffle, seek, and other controls.
 
 ### Using GitHub Container Registry

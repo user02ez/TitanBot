@@ -1,6 +1,6 @@
 import { createRequire } from 'module';
 import { GatewayDispatchEvents } from 'discord.js';
-import { logger } from '../../utils/logger.js';
+import { logger, startupLog } from '../../utils/logger.js';
 import lavalinkConfig from '../../config/music/lavalink.js';
 import { setupPlayerHandler } from './playerHandler.js';
 
@@ -9,7 +9,8 @@ const { Riffy } = require('riffy');
 
 export function initializeMusic(client) {
     if (!lavalinkConfig.nodes?.length) {
-        logger.warn('Music is off: no usable Lavalink node. Set LAVALINK_HOST and LAVALINK_PASSWORD.');
+        const found = lavalinkConfig.source ? `the node from ${lavalinkConfig.source} is unusable` : 'no Lavalink node is configured';
+        logger.warn(`Music is off: ${found}. Set LAVALINK_HOST and LAVALINK_PASSWORD.`);
         return;
     }
 
@@ -55,7 +56,8 @@ export function initializeMusic(client) {
         logger.error(`Music player error in guild ${player.guildId}:`, error);
     });
 
-    logger.info(`Music initialized with ${lavalinkConfig.nodes.length} Lavalink node(s).`);
+    const addresses = lavalinkConfig.nodes.map((node) => `${node.host}:${node.port}`).join(', ');
+    startupLog(`Lavalink node source: ${lavalinkConfig.source} (${addresses})`);
 }
 
 export function initRiffyAfterReady(client) {

@@ -64,10 +64,31 @@ function loadNodeFromEnv() {
     }];
 }
 
+/**
+ * Which setting the nodes come from. LAVALINK_HOST (the private server) always
+ * wins: if it is set, a list or file is never read, not even when the host turns
+ * out to be unusable.
+ */
+function findNodeSource() {
+    const sources = [
+        ['LAVALINK_HOST', loadNodeFromEnv],
+        ['LAVALINK_NODES', parseNodesFromEnv],
+        ['LAVALINK_NODES_FILE', loadNodesFromFile],
+    ];
+    for (const [source, load] of sources) {
+        const nodes = load();
+        if (nodes?.length) return { source, nodes };
+    }
+    return { source: null, nodes: [] };
+}
+
+export function getLavalinkSource() {
+    return findNodeSource().source;
+}
+
 /** Only nodes the owner configured. There is no public server or password to fall back to. */
 export function getLavalinkNodes() {
-    const candidates = [parseNodesFromEnv(), loadNodesFromFile(), loadNodeFromEnv()];
-    const nodes = candidates.find((list) => list?.length) || [];
+    const { nodes } = findNodeSource();
 
     return nodes.filter((node) => {
         if (node?.password && node.password !== PUBLIC_DEFAULT_PASSWORD) {
@@ -79,6 +100,7 @@ export function getLavalinkNodes() {
 }
 
 export const lavalinkConfig = {
+    source: getLavalinkSource(),
     nodes: getLavalinkNodes(),
     defaultSearchPlatform: process.env.LAVALINK_SEARCH_PLATFORM || 'ytmsearch',
     restVersion: process.env.LAVALINK_REST_VERSION || 'v4',
