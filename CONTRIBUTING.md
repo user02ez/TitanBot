@@ -67,7 +67,9 @@ Useful commands:
 
 If your change modifies the database schema, update the expected schema version in `.env.example` (`SCHEMA_VERSION`, `SCHEMA_VERSION_LABEL`) and ensure `npm run migrate:check` passes locally.
 
-Run `npm test` for unit tests and `npm run test:integration` for tests against a disposable PostgreSQL container (needs Docker).
+Run `npm test` for unit tests and `npm run test:integration` for tests against a disposable PostgreSQL container (needs Docker). Both run in CI.
+
+The economy, birthday and server counter modules are still in the tree but are not loaded. They are listed in `EXCLUDED_COMMAND_DIRS` in `src/handlers/loaders/commandLoader.js` and `EXCLUDED_BUTTON_DIRS` in `src/handlers/loaders/interactions.js`. The bot refuses to start with more than 78 commands.
 
 ## Code Guidelines
 

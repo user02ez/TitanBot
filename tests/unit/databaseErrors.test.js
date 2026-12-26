@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pgDb } from '../../src/utils/database.js';
+import { getWelcomeConfig, pgDb } from '../../src/utils/database.js';
 import { getUserMessage } from '../../src/utils/errorHandler.js';
 
 const key = 'guild:200000000000000001:config';
@@ -25,3 +25,9 @@ for (const [name, call] of Object.entries({
         });
     });
 }
+
+test('getWelcomeConfig throws, instead of returning defaults, when the database is unavailable', async () => {
+    const isDatabaseError = (error) => error.type === 'database';
+    await assert.rejects(getWelcomeConfig({}, '200000000000000001'), isDatabaseError);
+    await assert.rejects(getWelcomeConfig({ db: pgDb }, '200000000000000001'), isDatabaseError);
+});

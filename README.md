@@ -111,7 +111,7 @@ TitanBot is fully containerized for easy deployment.
    ```
    `/health` returns 200 while PostgreSQL answers and 503 while it does not. `/ready` also checks the Discord login.
 
-The bot needs PostgreSQL. If it cannot connect at startup it exits with an error, and Compose restarts it until the database is back. If the database goes away while the bot is running, commands report the failure instead of losing data, and work again once it returns. Docker marks the container unhealthy in the meantime but does not restart it.
+The bot needs PostgreSQL. If it cannot connect at startup it exits with an error, and Compose restarts it until the database is back. If the database goes away while the bot is running, commands report the failure instead of losing data, and work again once it returns. The bot checks the database every minute. After three failed checks in a row it exits with an error so that Compose starts it again.
 
 This starts the bot and PostgreSQL. The compose file sets `POSTGRES_SSL=false` and `AUTO_MIGRATE=true` for the bundled database. Music stays off until you configure a Lavalink server (see below).
 
