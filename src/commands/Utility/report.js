@@ -6,6 +6,8 @@ import report from './modules/report.js';
 import reportSetchannel from './modules/report_setchannel.js';
 
 export default {
+    // A prefix reply is public and would show everyone who filed the report.
+    slashOnly: true,
     data: new SlashCommandBuilder()
         .setName('report')
         .setDescription('Report a user to server staff, or configure where reports are sent.')

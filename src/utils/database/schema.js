@@ -160,6 +160,26 @@ export const tableStatements = [
         FOREIGN KEY (guild_id) REFERENCES ${t.guilds}(id) ON DELETE CASCADE
     )`,
 
+    // channel_id is where the report was filed. message_id is the post in the staff
+    // channel (delivered_channel_id) and stays NULL until that post exists.
+    `CREATE TABLE IF NOT EXISTS ${t.reports} (
+        id SERIAL PRIMARY KEY,
+        guild_id VARCHAR(20) NOT NULL,
+        reporter_id VARCHAR(20) NOT NULL,
+        target_id VARCHAR(20) NOT NULL,
+        channel_id VARCHAR(20) NOT NULL,
+        message_id VARCHAR(20),
+        delivered_channel_id VARCHAR(20),
+        reason TEXT NOT NULL,
+        status VARCHAR(20) NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'delivered')),
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        owner_alerted_at TIMESTAMP,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        delivered_at TIMESTAMP,
+        CHECK ((status = 'delivered') = (delivered_at IS NOT NULL AND message_id IS NOT NULL))
+    )`,
+
     `CREATE TABLE IF NOT EXISTS ${t.temp_data} (
         key VARCHAR(255) PRIMARY KEY,
         value JSONB NOT NULL,
@@ -192,6 +212,7 @@ export const indexStatements = [
     `CREATE INDEX IF NOT EXISTS idx_verification_audit_guild_id ON ${t.verification_audit}(guild_id)`,
     `CREATE INDEX IF NOT EXISTS idx_verification_audit_user_id ON ${t.verification_audit}(user_id)`,
     `CREATE INDEX IF NOT EXISTS idx_verification_audit_created_at ON ${t.verification_audit}(created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_reports_queued ON ${t.reports}(attempts, id) WHERE status = 'queued'`,
     `CREATE INDEX IF NOT EXISTS idx_temp_data_expires_at ON ${t.temp_data}(expires_at)`,
     `CREATE INDEX IF NOT EXISTS idx_cache_data_expires_at ON ${t.cache_data}(expires_at)`,
 ];

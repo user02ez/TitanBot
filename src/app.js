@@ -13,6 +13,7 @@ import { handleTaskError, ErrorCodes } from './utils/errorHandler.js';
 import { initializeMusic } from './services/music/riffySetup.js';
 import { shutdownMusic } from './services/music/playerHandler.js';
 import { createWebApp } from './webApp.js';
+import { getModeratorIds } from './config/staff.js';
 
 class TitanBot extends Client {
   constructor() {
@@ -81,6 +82,10 @@ class TitanBot extends Client {
         `ONLINE ✅ | ${this.commands.size} commands loaded | ${handlerSummary} | Database: connected`
       );
       
+      if (getModeratorIds().length === 0) {
+        logger.warn('MODERATOR_IDS is not set: reports will only mention the server owner.');
+      }
+
       setupScheduledJobs(this);
     } catch (error) {
       logger.error('Failed to start bot:', error);

@@ -61,10 +61,10 @@ test('/search has no Urban Dictionary subcommand', () => {
     assert.deepEqual(subcommands, ['define', 'google']);
 });
 
-test('the giveaway check is the only scheduled job from this set', () => {
+test('only the giveaway check and the report retry are scheduled', () => {
     setupScheduledJobs({});
     const names = [...cron.getTasks().values()].map((task) => task.name);
-    assert.deepEqual(names, ['giveaway_check']);
+    assert.deepEqual(names, ['giveaway_check', 'report_retry']);
 });
 
 test('cron jobs are only created in scheduledJobs.js, and no removed module is left', async () => {

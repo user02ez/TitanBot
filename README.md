@@ -58,7 +58,7 @@ TitanBot offers a complete suite of tools for Discord server management and comm
 - **Reroll System** - Pick new winners if needed
 
 ### Utility Tools
-- **Report System** - Report issues to staff
+- **Report System** - Reports are saved first, then posted to the reports channel with retries until they arrive
 - **Todo Lists** - Personal task management
 - **First Message** - Jump to channel's first message
 
@@ -177,6 +177,8 @@ docker pull ghcr.io/codebymitch/titanbot:main
    POSTGRES_USER=postgres
    POSTGRES_PASSWORD=yourpassword
    ```
+
+   `MODERATOR_IDS` (optional): comma-separated Discord user IDs to mention on every `/report`, next to the server owner.
 
    Production note:
    - `NODE_ENV=production`
