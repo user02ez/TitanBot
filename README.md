@@ -115,6 +115,19 @@ The bot needs PostgreSQL. If it cannot connect at startup it exits with an error
 
 This starts the bot and PostgreSQL. The compose file sets `POSTGRES_SSL=false` and `AUTO_MIGRATE=true` for the bundled database. Music stays off until you configure a Lavalink server (see below).
 
+### Automod
+
+Discord AutoMod does the filtering. This creates three rules: mention spam (more than five mentions in one message, plus Discord's mention raid protection), Discord's own spam filter, and a doxxing watchlist (phone numbers, emails, street addresses and set phrases). The first two block the message and alert staff. The watchlist only alerts.
+
+```bash
+npm run automod:setup -- <staff-queue channel ID>           # shows what would change
+npm run automod:setup -- <staff-queue channel ID> --apply   # makes the changes
+```
+
+The bot needs **Manage Server** while the script runs, and you can remove it afterwards. Rules you made yourself are never changed.
+
+The bot itself adds two alerts that AutoMod cannot do: five joins within a minute, and five mentions by one member within ten seconds. They go to the reports channel and take no action.
+
 ### Music
 
 Music uses [Lavalink v4](https://github.com/lavalink-devs/Lavalink) via [Riffy](https://github.com/riffy-rb/riffy), similar to [Musicify](https://github.com/codebymitch/Musicify).

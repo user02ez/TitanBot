@@ -1,21 +1,14 @@
-import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import { pgConfig } from '../config/database/postgres.js';
-import { getModeratorIds } from '../config/staff.js';
 import { db } from '../utils/database.js';
 import { logger } from '../utils/logger.js';
 import { buildStandardLogEmbed, formatLogLine } from '../utils/logging/logEmbeds.js';
 import { getGuildConfig } from './config/guildConfig.js';
 import { EVENT_COLORS, EVENT_TYPES, isEventEnabled, resolveLogChannel } from './loggingService.js';
+import { findPostableChannel, mentionStaff } from './staffQueue.js';
 
 const table = pgConfig.tables.reports;
 const ALERT_OWNER_AFTER_ATTEMPTS = 3;
 const RETRY_BATCH_SIZE = 25;
-
-const REQUIRED_PERMISSIONS = [
-    ['View Channel', PermissionFlagsBits.ViewChannel],
-    ['Send Messages', PermissionFlagsBits.SendMessages],
-    ['Embed Links', PermissionFlagsBits.EmbedLinks],
-];
 
 /** Save the report before anything is sent, so it cannot be lost. Throws if it was not saved. */
 export async function createReport({ guildId, reporterId, targetId, channelId, reason }) {
@@ -27,32 +20,9 @@ export async function createReport({ guildId, reporterId, targetId, channelId, r
     return rows[0].id;
 }
 
-/** Find a channel the bot can post reports in, or say why it cannot. */
-async function findPostableChannel(guild, channelId, label) {
-    if (!channelId) {
-        return { problem: `no ${label} channel is set` };
-    }
-
-    const channel = guild.channels.cache.get(channelId)
-        ?? await guild.channels.fetch(channelId).catch(() => null);
-    if (!channel || channel.type !== ChannelType.GuildText) {
-        return { problem: `the ${label} channel no longer exists or is not a text channel` };
-    }
-
-    const permissions = channel.permissionsFor(guild.members.me);
-    const missing = REQUIRED_PERMISSIONS.filter(([, flag]) => !permissions?.has(flag)).map(([name]) => name);
-    if (missing.length > 0) {
-        return { problem: `I am missing ${missing.join(' and ')} in <#${channelId}>` };
-    }
-
-    return { channel };
-}
-
 function buildReportMessage(guild, report) {
-    const staffIds = [...new Set([guild.ownerId, ...getModeratorIds()])];
-
     return {
-        content: `${staffIds.map((id) => `<@${id}>`).join(' ')} New report #${report.id}`,
+        ...mentionStaff(guild, `New report #${report.id}`),
         embeds: [buildStandardLogEmbed({
             color: EVENT_COLORS[EVENT_TYPES.REPORT_FILE],
             title: 'User Report',
@@ -65,7 +35,6 @@ function buildReportMessage(guild, report) {
             fields: [{ name: 'Reason', value: report.reason }],
             footer: { text: `Report #${report.id}` },
         })],
-        allowedMentions: { parse: [], users: staffIds },
     };
 }
 

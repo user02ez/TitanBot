@@ -5,6 +5,7 @@ import { getWelcomeConfig } from '../utils/database.js';
 import { formatWelcomeMessage } from '../utils/welcome.js';
 import { logEvent, EVENT_TYPES } from '../services/loggingService.js';
 import { logger } from '../utils/logger.js';
+import { watchJoin } from '../services/raidWatchService.js';
 import { grantRoleIfSafe } from '../utils/roleSafety.js';
 
 export default {
@@ -14,7 +15,9 @@ export default {
   async execute(member) {
     try {
         const { guild, user } = member;
-        
+
+        await watchJoin(member);
+
         const config = await getGuildConfig(member.client, guild.id);
         
         const welcomeConfig = await getWelcomeConfig(member.client, guild.id);
