@@ -50,7 +50,7 @@ For Docker-based setup, see [README.md](README.md#docker-deployment-recommended)
 Use descriptive branch names, for example:
 
 - `fix/ticket-panel-refresh`
-- `feat/economy-shop-filter`
+- `feat/ticket-priority-filter`
 - `docs/contributing-guide`
 
 ## Database & Migrations

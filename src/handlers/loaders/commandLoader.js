@@ -2,13 +2,15 @@ import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { Collection } from 'discord.js';
-import { logger } from '../../utils/logger.js';
+import { logger, startupLog } from '../../utils/logger.js';
 import botConfig from '../../config/bot.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const MAX_COMMANDS = 100;
 const COMMAND_COUNT_WARN_THRESHOLD = 90;
+// Raise this on purpose when adding a top-level command. Discord allows 100.
+export const EXPECTED_COMMAND_COUNT = 78;
 
 function getSubcommandInfo(commandData) {
     const subcommands = [];
@@ -118,6 +120,21 @@ export async function loadCommands(client) {
     
     logger.info(`Loaded ${uniqueCommands.size} commands`);
     return client.commands;
+}
+
+/** Stops startup if commands were added without raising the expected count. */
+export function assertCommandCount(client) {
+    const count = client.commands.size;
+    startupLog(`Commands loaded: ${count} (expected ${EXPECTED_COMMAND_COUNT})`);
+
+    if (count > EXPECTED_COMMAND_COUNT) {
+        throw new Error(
+            `Loaded ${count} commands but expected at most ${EXPECTED_COMMAND_COUNT}. A removed command may be back.`
+        );
+    }
+    if (count < EXPECTED_COMMAND_COUNT) {
+        logger.error(`Only ${count} of ${EXPECTED_COMMAND_COUNT} commands loaded. Check the errors above.`);
+    }
 }
 
 function collectCommandPayloads(client) {
