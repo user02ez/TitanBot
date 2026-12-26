@@ -100,7 +100,11 @@ export default {
             });
         }
 
-        const sentMessage = await channel.send({ content: message });
+        const sentMessage = await channel.send({
+            content: message,
+            // The text may show @everyone or a role, but nobody is notified.
+            allowedMentions: { parse: [] },
+        });
 
         await logEvent({
             client,
