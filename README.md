@@ -97,7 +97,7 @@ TitanBot is fully containerized for easy deployment.
    ```bash
    cp .env.example .env
    ```
-   Set at minimum `DISCORD_TOKEN`, `CLIENT_ID`, and `GUILD_ID`. Docker Compose also reads `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB` from `.env` (defaults: `titanbot` / `password` / `titanbot`).
+   Set at minimum `DISCORD_TOKEN`, `CLIENT_ID`, and `GUILD_ID`. Also set `POSTGRES_PASSWORD`: it has no default, and Compose refuses to start without it. Use only letters and digits, because it becomes part of a connection URL. `POSTGRES_USER` and `POSTGRES_DB` both default to `titanbot`.
 
 3. **Build and start the containers:**
    ```bash
@@ -109,6 +109,9 @@ TitanBot is fully containerized for easy deployment.
    docker compose ps
    curl http://localhost:3000/health
    ```
+   `/health` returns 200 while PostgreSQL answers and 503 while it does not. `/ready` also checks the Discord login.
+
+The bot needs PostgreSQL. If it cannot connect at startup it exits with an error, and Compose restarts it until the database is back. If the database goes away while the bot is running, commands report the failure instead of losing data, and work again once it returns. Docker marks the container unhealthy in the meantime but does not restart it.
 
 This starts the bot and PostgreSQL. The compose file sets `POSTGRES_SSL=false` and `AUTO_MIGRATE=true` for the bundled database. Music uses public Lavalink v4 nodes from `lavalink/nodes.json` by default.
 
@@ -141,7 +144,7 @@ docker pull ghcr.io/codebymitch/titanbot:main
 
 ### Prerequisites
 - Node.js 24.21.0 (pinned in `.nvmrc`)
-- PostgreSQL server (recommended) or memory storage fallback
+- PostgreSQL server (required)
 - Discord bot application with proper intents
 
 1. **Clone the Repository**
@@ -207,7 +210,7 @@ Notes:
 - In the [Discord Developer Portal](https://discord.com/developers/applications), ensure your bot is not restricted to a single guild if you plan to invite it elsewhere
 - Generate an OAuth2 invite URL from the [Discord Developer Portal](https://discord.com/developers/applications) (OAuth2 → URL Generator, scopes: `bot` and `applications.commands`)
 
-4. **Setup PostgreSQL Database** (Optional but recommended)
+4. **Setup PostgreSQL Database** (required)
    ```bash
    # Create database and user
    createdb titanbot

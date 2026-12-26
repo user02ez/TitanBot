@@ -15,7 +15,7 @@ Before starting large features, open an issue or discuss in the [support server]
 ### Prerequisites
 
 - **Node.js 24.21.0** (pinned in `.nvmrc`; Docker and CI use the same version)
-- **PostgreSQL** (recommended for development; the bot can fall back to in-memory storage if PostgreSQL is unavailable)
+- **PostgreSQL** (required; the bot does not start without it)
 - A **Discord bot application** with the intents listed in [README.md](README.md#required-bot-intents)
 
 ### Local Setup
@@ -55,7 +55,7 @@ Use descriptive branch names, for example:
 
 ## Database & Migrations
 
-TitanBot uses PostgreSQL as its primary store. If PostgreSQL is unreachable at startup, the bot can operate in a **degraded in-memory mode** — but that mode is not suitable for production and should not be the only way you test persistence-related changes.
+TitanBot stores everything in PostgreSQL and exits if it cannot connect at startup. Storage helpers throw when a query fails: let the error reach the central handler so the user is told, and never report success before the write returns.
 
 Useful commands:
 
@@ -67,7 +67,7 @@ Useful commands:
 
 If your change modifies the database schema, update the expected schema version in `.env.example` (`SCHEMA_VERSION`, `SCHEMA_VERSION_LABEL`) and ensure `npm run migrate:check` passes locally.
 
-Test features that read or write guild data with **both** PostgreSQL and the memory fallback when feasible.
+Run `npm test` for unit tests and `npm run test:integration` for tests against a disposable PostgreSQL container (needs Docker).
 
 ## Code Guidelines
 
@@ -94,7 +94,6 @@ When reporting a bug, include:
 - Steps to reproduce
 - Expected vs. actual behavior
 - Relevant logs (`LOG_LEVEL=debug` can help locally)
-- Whether you use PostgreSQL or memory fallback
 - Bot version / commit hash if known
 
 ## License

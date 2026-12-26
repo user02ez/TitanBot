@@ -98,7 +98,11 @@ class PostgreSQLDatabase {
         }
 
         this.connectionPromise = this._establishConnection();
-        return this.connectionPromise;
+        const connected = await this.connectionPromise;
+        if (!connected) {
+            this.connectionPromise = null;
+        }
+        return connected;
     }
 
     async _establishConnection() {
@@ -121,32 +125,14 @@ class PostgreSQLDatabase {
                 await client.query('SELECT NOW()');
                 client.release();
 
-                this.lastFailureReason = null;
-                this.lastFailureMessage = null;
-
-                this.isConnected = true;
-                logger.info('PostgreSQL Database initialized successfully');
 
                 if (pgConfig.features.autoCreateTables) {
                     await this.createTables();
 
-                    try {
-                        const columnCheck = await this.pool.query(`
-                            SELECT column_name 
-                            FROM information_schema.columns 
-                            WHERE table_name = 'guilds' AND column_name = 'counters'
-                        `);
-
-                        if (columnCheck.rows.length === 0) {
-                            await this.pool.query(`
-                                ALTER TABLE ${pgConfig.tables.guilds} 
-                                ADD COLUMN counters JSONB DEFAULT '[]'
-                            `);
-                            logger.info('Added counters column to guilds table');
-                        }
-                    } catch (error) {
-                        logger.warn('Could not add counters column to guilds table:', error.message);
-                    }
+                    await this.pool.query(`
+                        ALTER TABLE ${pgConfig.tables.guilds}
+                        ADD COLUMN IF NOT EXISTS counters JSONB DEFAULT '[]'
+                    `);
                 }
 
                 if (pgConfig.migration.enabled) {
@@ -165,7 +151,7 @@ class PostgreSQLDatabase {
                                 `No schema version found. Bootstrapped schema ledger to version ${pgConfig.migration.expectedVersion} (${pgConfig.migration.expectedLabel}).`
                             );
                             await this.runStartupKeyMigration();
-                            return true;
+                            return this._markConnected();
                         }
 
                         const error = new Error(
@@ -177,7 +163,7 @@ class PostgreSQLDatabase {
                 }
 
                 await this.runStartupKeyMigration();
-                return true;
+                return this._markConnected();
             } catch (error) {
                 this.lastFailureReason = error.code || 'POSTGRES_CONNECTION_FAILED';
                 this.lastFailureMessage = error.message || 'Unknown PostgreSQL error';
@@ -213,6 +199,15 @@ class PostgreSQLDatabase {
 
         this.isConnected = false;
         return false;
+    }
+
+    // Only called once the schema is usable, so isAvailable() never says yes too early.
+    _markConnected() {
+        this.lastFailureReason = null;
+        this.lastFailureMessage = null;
+        this.isConnected = true;
+        logger.info('PostgreSQL Database initialized successfully');
+        return true;
     }
 
     async runStartupKeyMigration() {
@@ -314,12 +309,9 @@ class PostgreSQLDatabase {
     }
 
     async createTables() {
+        // A missing table would break commands later, so let the failure stop startup.
         for (const table of tableStatements) {
-            try {
-                await this.pool.query(table);
-            } catch (error) {
-                logger.error('Error creating table:', error);
-            }
+            await this.pool.query(table);
         }
         
         logger.info('Database tables created/verified');
@@ -460,13 +452,18 @@ class PostgreSQLDatabase {
         }
     }
 
-    /** Live check used by /health and /ready. Never throws. */
-    async ping() {
+    /** Live check used by /health and /ready. Never throws and never hangs. */
+    async ping(timeoutMs = 3000) {
+        let timer;
         try {
-            await this.query('SELECT 1');
-            return true;
-        } catch {
-            return false;
+            return await Promise.race([
+                this.query('SELECT 1').then(() => true, () => false),
+                new Promise((resolve) => {
+                    timer = setTimeout(resolve, timeoutMs, false);
+                }),
+            ]);
+        } finally {
+            clearTimeout(timer);
         }
     }
 
@@ -1065,6 +1062,7 @@ class PostgreSQLDatabase {
     async disconnect() {
         try {
             if (this.pool) {
+                this.isConnected = false;
                 await this.pool.end();
                 logger.info('PostgreSQL connection closed');
             }
