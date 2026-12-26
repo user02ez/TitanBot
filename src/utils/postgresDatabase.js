@@ -21,6 +21,12 @@ import {
     triggerDefinitions,
 } from './database/schema.js';
 
+// The schema uses TIMESTAMP without a time zone, so both sides must agree on one.
+// Without this, a bot running outside UTC stores local times that the database then
+// compares with its own clock, and giveaways end hours early or late.
+pg.defaults.parseInputDatesAsUTC = true;
+pg.types.setTypeParser(pg.types.builtins.TIMESTAMP, (value) => new Date(`${value.replace(' ', 'T')}Z`));
+
 function normalizeTimestampInput(value, fallback = new Date()) {
     if (value instanceof Date && !Number.isNaN(value.getTime())) {
         return value;
