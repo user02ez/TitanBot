@@ -83,6 +83,9 @@ export const tableStatements = [
         FOREIGN KEY (user_id) REFERENCES ${t.users}(id) ON DELETE CASCADE
     )`,
 
+    // The updated_at trigger below fails every UPDATE when this column is missing.
+    `ALTER TABLE ${t.afk_status} ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP`,
+
     `CREATE TABLE IF NOT EXISTS ${t.welcome_configs} (
         guild_id VARCHAR(20) PRIMARY KEY,
         config JSONB NOT NULL DEFAULT '{}',
