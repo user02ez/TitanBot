@@ -29,11 +29,15 @@ async function check(database, loggedIn) {
 test('/health returns 503 while the database is down and 200 once it is back', async () => {
     const down = await check(false, true);
     assert.equal(down.health, 503);
-    assert.equal(down.body.status, 'unhealthy');
+    assert.equal(down.body.status, 'degraded');
+    assert.equal(down.body.reason, 'Database unavailable');
+    assert.deepEqual(down.body.database, { connected: false });
     assert.equal(down.ready, 503);
 
     const up = await check(true, true);
     assert.equal(up.health, 200);
+    assert.equal(up.body.status, 'healthy');
+    assert.equal('reason' in up.body, false);
     assert.equal(up.ready, 200);
 });
 

@@ -64,10 +64,10 @@ test('/search has no Urban Dictionary subcommand', () => {
     assert.deepEqual(subcommands, ['define', 'google']);
 });
 
-test('only the giveaway check and the report retry are scheduled', () => {
+test('only the giveaway check, the report retry and the database watchdog are scheduled', () => {
     setupScheduledJobs({});
     const names = [...cron.getTasks().values()].map((task) => task.name);
-    assert.deepEqual(names, ['giveaway_check', 'report_retry']);
+    assert.deepEqual(names, ['giveaway_check', 'report_retry', 'database_watchdog']);
 });
 
 // Everything that belongs to a cut module. These files stay on disk but nothing may use them.

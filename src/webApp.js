@@ -51,7 +51,8 @@ export function createWebApp(bot) {
   app.get('/health', async (req, res) => {
     const connected = await bot.db.ping();
     res.status(connected ? 200 : 503).json({
-      status: connected ? 'healthy' : 'unhealthy',
+      status: connected ? 'healthy' : 'degraded',
+      ...(connected ? {} : { reason: 'Database unavailable' }),
       timestamp: new Date().toISOString(),
       uptime: process.uptime(),
       database: { connected }

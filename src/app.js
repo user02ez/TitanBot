@@ -15,6 +15,9 @@ import { shutdownMusic } from './services/music/playerHandler.js';
 import { createWebApp } from './webApp.js';
 import { getModeratorIds } from './config/staff.js';
 
+// Docker sends SIGKILL ten seconds after SIGTERM.
+const SHUTDOWN_TIMEOUT_MS = 8000;
+
 class TitanBot extends Client {
   constructor() {
     super({
@@ -177,6 +180,14 @@ class TitanBot extends Client {
   }
 
   async shutdown(reason = 'UNKNOWN', exitCode = 0) {
+    if (this.shuttingDown) return;
+    this.shuttingDown = true;
+    // A lost database or an open connection must not be able to block the exit.
+    setTimeout(() => {
+      logger.error(`Shutdown (${reason}) took longer than ${SHUTDOWN_TIMEOUT_MS / 1000} seconds; exiting now.`);
+      process.exit(exitCode || 1);
+    }, SHUTDOWN_TIMEOUT_MS);
+
     shutdownLog(`Bot is shutting down (${reason})...`);
     logger.info(`\n${'='.repeat(60)}`);
     logger.info(`🛑 Graceful Shutdown Initiated (${reason})`);
