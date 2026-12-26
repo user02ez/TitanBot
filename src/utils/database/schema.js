@@ -183,6 +183,16 @@ export const tableStatements = [
         CHECK ((status = 'delivered') = (delivered_at IS NOT NULL AND message_id IS NOT NULL))
     )`,
 
+    `CREATE TABLE IF NOT EXISTS ${t.audit_log} (
+        id SERIAL PRIMARY KEY,
+        guild_id VARCHAR(20) NOT NULL,
+        actor_id VARCHAR(20) NOT NULL,
+        target_id VARCHAR(20),
+        action VARCHAR(50) NOT NULL,
+        details JSONB NOT NULL DEFAULT '{}',
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`,
+
     `CREATE TABLE IF NOT EXISTS ${t.temp_data} (
         key VARCHAR(255) PRIMARY KEY,
         value JSONB NOT NULL,
