@@ -1,26 +1,28 @@
 import { createEmbed, successEmbed } from '../utils/embeds.js';
 import { logger } from '../utils/logger.js';
-import { wipeMemberData } from '../services/dataWipeService.js';
+import { assertMayWipe, wipeMemberData } from '../services/dataWipeService.js';
 
-// The prompt is only visible to the member who ran /wipedata, and only their own
-// ID is used. A failure is thrown so the member sees an error, never a false success.
+// The prompt is only visible to the staff member who ran /wipedata. Their permission is
+// checked again here, because it may have been taken away since. A failure is thrown so
+// they see an error, never a false success.
 const wipedataConfirmHandler = {
   name: 'wipedata_yes',
-  async execute(interaction) {
+  async execute(interaction, client, [targetId]) {
     await interaction.deferUpdate();
-    const deleted = await wipeMemberData(interaction.guildId, interaction.user.id);
+    await assertMayWipe(interaction, targetId);
+    const deleted = await wipeMemberData({ guildId: interaction.guildId, targetId, actorId: interaction.user.id });
 
     await interaction.editReply({
       embeds: [successEmbed(
         'Data Wipe Complete',
         deleted.length > 0
-          ? `Deleted: ${deleted.join(', ')}.\n\nWarnings and other staff records were kept.`
-          : 'There was no personal data to delete. Warnings and other staff records were kept.',
+          ? `Deleted for <@${targetId}>: ${deleted.join(', ')}.\n\nWarnings and other staff records were kept.`
+          : `There was no personal data to delete for <@${targetId}>. Warnings and other staff records were kept.`,
       )],
       components: [],
     });
 
-    logger.info(`User ${interaction.user.id} wiped their data in guild ${interaction.guildId}`, { deleted });
+    logger.info(`User ${interaction.user.id} wiped the data of ${targetId} in guild ${interaction.guildId}`, { deleted });
   },
 };
 

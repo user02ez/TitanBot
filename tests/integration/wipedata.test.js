@@ -1,5 +1,6 @@
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { PermissionsBitField } from 'discord.js';
 import wipedataCommand from '../../src/commands/Utility/wipedata.js';
 import { wipedataConfirmHandler } from '../../src/handlers/wipedataButtons.js';
 import { WarningService } from '../../src/services/moderation/warningService.js';
@@ -10,6 +11,8 @@ import { fakeGuild, fakeInteraction, replyText } from '../helpers/discord.js';
 const GUILD = '200000000000000040';
 const USER = '300000000000000040';
 const OTHER = '300000000000000041';
+const STAFF = '300000000000000042';
+const OWNER = '300000000000000043';
 
 before(connectTestDatabase);
 after(() => pgDb.disconnect());
@@ -24,11 +27,27 @@ beforeEach(async () => {
     }
 });
 
-function pressConfirm() {
-    const interaction = fakeInteraction({ guild: fakeGuild({ id: GUILD, ownerId: '1' }), user: { id: USER, tag: 'member' } });
+const withRole = (id, guild, position) => ({ id, guild, user: { id, tag: id }, roles: { highest: { name: `role ${position}`, position } } });
+
+function staffInteraction({ actor = STAFF, target = USER, targetPosition = 1, permissions = ['ModerateMembers'] } = {}) {
+    const guild = fakeGuild({ id: GUILD, ownerId: OWNER });
+    const interaction = fakeInteraction({ guild, user: { id: actor, tag: 'staff' }, options: { user: { id: target } } });
+    interaction.member = withRole(actor, guild, 5);
+    interaction.memberPermissions = new PermissionsBitField(permissions);
+    guild.members.fetch = async (id) => {
+        if (targetPosition === null) throw Object.assign(new Error('Unknown Member'), { code: 10007 });
+        return withRole(id, guild, targetPosition);
+    };
     interaction.deferUpdate = async () => { interaction.deferred = true; };
-    return { interaction, done: wipedataConfirmHandler.execute(interaction) };
+    return interaction;
 }
+
+function pressConfirm(options = {}) {
+    const interaction = staffInteraction(options);
+    return { interaction, done: wipedataConfirmHandler.execute(interaction, {}, [options.target ?? USER]) };
+}
+
+const isRefused = (error) => error.name === 'TitanBotError' && error.type === 'permission';
 
 test('wiping removes personal data, keeps staff records and writes an audit row', async () => {
     await WarningService.addWarning({ guildId: GUILD, userId: USER, moderatorId: OTHER, reason: 'spam' });
@@ -54,7 +73,8 @@ test('wiping removes personal data, keeps staff records and writes an audit row'
     const { rows } = await db.query('SELECT * FROM audit_log');
     assert.equal(rows.length, 1);
     assert.equal(rows[0].action, 'member_data_wipe');
-    assert.equal(rows[0].actor_id, USER);
+    assert.equal(rows[0].actor_id, STAFF);
+    assert.equal(rows[0].target_id, USER);
     assert.deepEqual(rows[0].details.deleted, ['XP and level', 'AFK status', 'personal to-do list']);
     assert.match(replyText(interaction), /Data Wipe Complete/);
     assert.deepEqual(interaction.replies.at(-1).components, []);
@@ -83,11 +103,37 @@ test('a wipe during a database outage shows no success', async () => {
     await assert.rejects(done);
 });
 
+test('only staff can wipe data, both at the command and at the button', async () => {
+    const refused = [
+        ['no permission', { permissions: ['SendMessages'] }],
+        ['own data without permission', { actor: USER, permissions: [] }],
+        ['an equal role', { targetPosition: 5 }],
+        ['a higher role', { targetPosition: 6 }],
+        ['the owner', { target: OWNER, targetPosition: 1 }],
+        ['a broken ID', { target: 'x' }],
+    ];
+    for (const [name, options] of refused) {
+        const interaction = staffInteraction(options);
+        await assert.rejects(wipedataCommand.execute(interaction, {}, {}), isRefused, name);
+        assert.equal(interaction.replies.length, 0, name);
+        await assert.rejects(pressConfirm(options).done, isRefused, name);
+    }
+    assert.equal(await db.exists(getUserLevelKey(GUILD, USER)), true);
+    assert.equal((await db.query('SELECT 1 FROM audit_log')).rowCount, 0);
+});
+
+test('staff can wipe someone who already left, and the owner can wipe anyone', async () => {
+    await pressConfirm({ targetPosition: null }).done;
+    assert.equal(await db.exists(getUserLevelKey(GUILD, USER)), false);
+    await pressConfirm({ actor: OWNER, target: OTHER, targetPosition: 9 }).done;
+    assert.equal(await db.exists(getUserLevelKey(GUILD, OTHER)), false);
+});
+
 test('the command deletes nothing by itself and asks for confirmation', async () => {
-    const interaction = fakeInteraction({ guild: fakeGuild({ id: GUILD, ownerId: '1' }), user: { id: USER, tag: 'member' } });
+    const interaction = staffInteraction();
     await wipedataCommand.execute(interaction, {}, {});
     const buttons = interaction.replies[0].components[0].toJSON().components.map((button) => button.custom_id);
-    assert.deepEqual(buttons, ['wipedata_yes', 'wipedata_no']);
+    assert.deepEqual(buttons, [`wipedata_yes:${USER}`, 'wipedata_no']);
     assert.match(replyText(interaction), /Staff records are kept/);
     assert.equal(await db.exists(getUserLevelKey(GUILD, USER)), true);
 });
