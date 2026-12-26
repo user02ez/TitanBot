@@ -19,6 +19,10 @@ export const tableStatements = [
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )`,
 
+    // CREATE TABLE IF NOT EXISTS leaves an existing table alone, so every column added
+    // later needs its own ALTER TABLE. Raise EXPECTED_SCHEMA_VERSION with it.
+    `ALTER TABLE ${t.guilds} ADD COLUMN IF NOT EXISTS counters JSONB DEFAULT '[]'`,
+
     `CREATE TABLE IF NOT EXISTS ${t.users} (
         id VARCHAR(20) PRIMARY KEY,
         username VARCHAR(100),

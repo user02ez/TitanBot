@@ -125,43 +125,7 @@ class PostgreSQLDatabase {
                 await client.query('SELECT NOW()');
                 client.release();
 
-
-                if (pgConfig.features.autoCreateTables) {
-                    await this.createTables();
-
-                    await this.pool.query(`
-                        ALTER TABLE ${pgConfig.tables.guilds}
-                        ADD COLUMN IF NOT EXISTS counters JSONB DEFAULT '[]'
-                    `);
-                }
-
-                if (pgConfig.migration.enabled) {
-                    const migrationCheck = await this.verifySchemaVersion();
-                    if (!migrationCheck.ok) {
-                        const shouldBootstrapSchema =
-                            migrationCheck.reason === 'MISSING_MIGRATION_VERSION'
-                            && pgConfig.features.autoMigrate;
-
-                        if (shouldBootstrapSchema) {
-                            await this.setSchemaVersion(
-                                pgConfig.migration.expectedVersion,
-                                pgConfig.migration.expectedLabel
-                            );
-                            logger.warn(
-                                `No schema version found. Bootstrapped schema ledger to version ${pgConfig.migration.expectedVersion} (${pgConfig.migration.expectedLabel}).`
-                            );
-                            await this.runStartupKeyMigration();
-                            return this._markConnected();
-                        }
-
-                        const error = new Error(
-                            `Schema version check failed: expected ${migrationCheck.expectedVersion} but found ${migrationCheck.currentVersion === null ? 'none' : migrationCheck.currentVersion}`
-                        );
-                        error.code = 'SCHEMA_VERSION_MISMATCH';
-                        throw error;
-                    }
-                }
-
+                await this.prepareSchema();
                 await this.runStartupKeyMigration();
                 return this._markConnected();
             } catch (error) {
@@ -199,6 +163,33 @@ class PostgreSQLDatabase {
 
         this.isConnected = false;
         return false;
+    }
+
+    /**
+     * With AUTO_MIGRATE on, bring an older database up to date. With it off, change
+     * nothing and refuse a database that `npm run migrate` has not upgraded. A database
+     * from a newer bot is always refused before anything is touched.
+     */
+    async prepareSchema() {
+        const { ok, currentVersion, expectedVersion } = await this.verifySchemaVersion();
+        const isNewer = currentVersion !== null && currentVersion > expectedVersion;
+
+        if (isNewer || (!ok && !pgConfig.features.autoMigrate)) {
+            const error = new Error(
+                `Schema version check failed: expected ${expectedVersion} but found ${currentVersion ?? 'none'}. `
+                + (isNewer ? 'This database was upgraded by a newer version of the bot.' : 'Run: npm run migrate')
+            );
+            error.code = 'SCHEMA_VERSION_MISMATCH';
+            throw error;
+        }
+
+        if (pgConfig.features.autoMigrate) {
+            await this.createTables();
+            if (!ok) {
+                await this.setSchemaVersion(pgConfig.migration.expectedVersion, pgConfig.migration.expectedLabel);
+                logger.warn(`Database schema upgraded from version ${currentVersion ?? 'none'} to ${expectedVersion}.`);
+            }
+        }
     }
 
     // Only called once the schema is usable, so isAvailable() never says yes too early.
@@ -682,7 +673,7 @@ class PostgreSQLDatabase {
                     [parsedKey.guildId]
                 );
                 return guildResult.rows.length > 0 ? guildResult.rows[0].config : defaultValue;
-            
+
             case 'guild_birthdays':
                 const birthdayResult = await this.query(
                     `SELECT user_id, month, day FROM ${pgConfig.tables.birthdays} WHERE guild_id = $1`,
@@ -693,28 +684,28 @@ class PostgreSQLDatabase {
                     birthdays[row.user_id] = { month: row.month, day: row.day };
                 });
                 return birthdays;
-            
+
             case 'guild_giveaways':
                 const giveawayResult = await this.query(
                     `SELECT data FROM ${pgConfig.tables.giveaways} WHERE guild_id = $1`,
                     [parsedKey.guildId]
                 );
                 return giveawayResult.rows.map(row => row.data);
-            
+
             case 'welcome_config':
                 const welcomeResult = await this.query(
                     `SELECT config FROM ${pgConfig.tables.welcome_configs} WHERE guild_id = $1`,
                     [parsedKey.guildId]
                 );
                 return welcomeResult.rows.length > 0 ? welcomeResult.rows[0].config : defaultValue;
-            
+
             case 'leveling_config':
                 const levelingConfigResult = await this.query(
                     `SELECT config FROM ${pgConfig.tables.leveling_configs} WHERE guild_id = $1`,
                     [parsedKey.guildId]
                 );
                 return levelingConfigResult.rows.length > 0 ? levelingConfigResult.rows[0].config : defaultValue;
-            
+
             case 'user_level': {
                 const userLevelResult = await this.query(
                     `SELECT xp, level, total_xp, last_message, rank FROM ${pgConfig.tables.user_levels} WHERE guild_id = $1 AND user_id = $2`,
@@ -731,7 +722,7 @@ class PostgreSQLDatabase {
                     rank: Number(levelRow.rank) || 0,
                 };
             }
-            
+
             case 'economy': {
                 const economyResult = await this.query(
                     `SELECT balance, bank, data FROM ${pgConfig.tables.economy} WHERE guild_id = $1 AND user_id = $2`,
@@ -745,7 +736,7 @@ class PostgreSQLDatabase {
                 }
                 return { wallet: row.balance ?? 0, bank: row.bank ?? 0 };
             }
-            
+
             case 'afk_status': {
                 const afkResult = await this.query(
                     `SELECT reason, status_at, expires_at FROM ${pgConfig.tables.afk_status} WHERE guild_id = $1 AND user_id = $2`,
@@ -759,21 +750,21 @@ class PostgreSQLDatabase {
                     expiresAt: row.expires_at,
                 };
             }
-            
+
             case 'ticket':
                 const ticketResult = await this.query(
                     `SELECT data FROM ${pgConfig.tables.tickets} WHERE guild_id = $1 AND channel_id = $2`,
                     [parsedKey.guildId, parsedKey.channelId]
                 );
                 return ticketResult.rows.length > 0 ? ticketResult.rows[0].data : defaultValue;
-            
+
             case 'counters':
                 const counterResult = await this.query(
                     `SELECT counters FROM ${pgConfig.tables.guilds} WHERE id = $1`,
                     [parsedKey.guildId]
                 );
                 return counterResult.rows.length > 0 ? counterResult.rows[0].counters : defaultValue;
-            
+
             default:
                 throw unsupportedKeyError(parsedKey, 'read');
         }
@@ -783,17 +774,17 @@ class PostgreSQLDatabase {
         switch (parsedKey.type) {
             case 'guild_config':
                 await this.query(
-                    `INSERT INTO ${pgConfig.tables.guilds} (id, config, updated_at) 
-                     VALUES ($1, $2, CURRENT_TIMESTAMP) 
+                    `INSERT INTO ${pgConfig.tables.guilds} (id, config, updated_at)
+                     VALUES ($1, $2, CURRENT_TIMESTAMP)
                      ON CONFLICT (id) DO UPDATE SET config = $2, updated_at = CURRENT_TIMESTAMP`,
                     [parsedKey.guildId, value]
                 );
                 return true;
-            
+
             case 'guild_birthdays':
                 await this.query(
-                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at) 
-                     VALUES ($1, CURRENT_TIMESTAMP) 
+                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at)
+                     VALUES ($1, CURRENT_TIMESTAMP)
                      ON CONFLICT (id) DO NOTHING`,
                     [parsedKey.guildId]
                 );
@@ -809,17 +800,17 @@ class PostgreSQLDatabase {
                     );
                     
                     await this.query(
-                        `INSERT INTO ${pgConfig.tables.birthdays} (guild_id, user_id, month, day) 
+                        `INSERT INTO ${pgConfig.tables.birthdays} (guild_id, user_id, month, day)
                          VALUES ($1, $2, $3, $4)`,
                         [parsedKey.guildId, userId, birthday.month, birthday.day]
                     );
                 }
                 return true;
-            
+
             case 'guild_giveaways':
                 await this.query(
-                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at) 
-                     VALUES ($1, CURRENT_TIMESTAMP) 
+                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at)
+                     VALUES ($1, CURRENT_TIMESTAMP)
                      ON CONFLICT (id) DO NOTHING`,
                     [parsedKey.guildId]
                 );
@@ -835,56 +826,56 @@ class PostgreSQLDatabase {
                         continue;
                     }
                     await this.query(
-                        `INSERT INTO ${pgConfig.tables.giveaways} (guild_id, message_id, data, ends_at) 
+                        `INSERT INTO ${pgConfig.tables.giveaways} (guild_id, message_id, data, ends_at)
                          VALUES ($1, $2, $3, $4)`,
                         [parsedKey.guildId, giveaway.messageId, giveaway, giveaway.endsAt ? new Date(giveaway.endsAt) : null]
                     );
                 }
                 return true;
-            
+
             case 'welcome_config':
                 await this.query(
-                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at) 
-                     VALUES ($1, CURRENT_TIMESTAMP) 
+                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at)
+                     VALUES ($1, CURRENT_TIMESTAMP)
                      ON CONFLICT (id) DO NOTHING`,
                     [parsedKey.guildId]
                 );
                 
                 await this.query(
-                    `INSERT INTO ${pgConfig.tables.welcome_configs} (guild_id, config, updated_at) 
-                     VALUES ($1, $2, CURRENT_TIMESTAMP) 
+                    `INSERT INTO ${pgConfig.tables.welcome_configs} (guild_id, config, updated_at)
+                     VALUES ($1, $2, CURRENT_TIMESTAMP)
                      ON CONFLICT (guild_id) DO UPDATE SET config = $2, updated_at = CURRENT_TIMESTAMP`,
                     [parsedKey.guildId, value]
                 );
                 return true;
-            
+
             case 'leveling_config':
                 await this.query(
-                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at) 
-                     VALUES ($1, CURRENT_TIMESTAMP) 
+                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at)
+                     VALUES ($1, CURRENT_TIMESTAMP)
                      ON CONFLICT (id) DO NOTHING`,
                     [parsedKey.guildId]
                 );
-                
+
                 await this.query(
-                    `INSERT INTO ${pgConfig.tables.leveling_configs} (guild_id, config, updated_at) 
-                     VALUES ($1, $2, CURRENT_TIMESTAMP) 
+                    `INSERT INTO ${pgConfig.tables.leveling_configs} (guild_id, config, updated_at)
+                     VALUES ($1, $2, CURRENT_TIMESTAMP)
                      ON CONFLICT (guild_id) DO UPDATE SET config = $2, updated_at = CURRENT_TIMESTAMP`,
                     [parsedKey.guildId, value]
                 );
                 return true;
-            
+
             case 'user_level':
                 await this.query(
-                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at) 
-                     VALUES ($1, CURRENT_TIMESTAMP) 
+                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at)
+                     VALUES ($1, CURRENT_TIMESTAMP)
                      ON CONFLICT (id) DO NOTHING`,
                     [parsedKey.guildId]
                 );
                 
                 await this.query(
-                    `INSERT INTO ${pgConfig.tables.users} (id, created_at) 
-                     VALUES ($1, CURRENT_TIMESTAMP) 
+                    `INSERT INTO ${pgConfig.tables.users} (id, created_at)
+                     VALUES ($1, CURRENT_TIMESTAMP)
                      ON CONFLICT (id) DO NOTHING`,
                     [parsedKey.userId]
                 );
@@ -893,90 +884,90 @@ class PostgreSQLDatabase {
                 const normalizedLastMessage = normalizeTimestampInput(lastMessageValue, new Date());
                 
                 await this.query(
-                    `INSERT INTO ${pgConfig.tables.user_levels} (guild_id, user_id, xp, level, total_xp, last_message, rank, updated_at) 
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP) 
-                     ON CONFLICT (guild_id, user_id) DO UPDATE SET 
+                    `INSERT INTO ${pgConfig.tables.user_levels} (guild_id, user_id, xp, level, total_xp, last_message, rank, updated_at)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP)
+                     ON CONFLICT (guild_id, user_id) DO UPDATE SET
                      xp = $3, level = $4, total_xp = $5, last_message = $6, rank = $7, left_at = NULL, updated_at = CURRENT_TIMESTAMP`,
                     [parsedKey.guildId, parsedKey.userId, value.xp || 0, value.level || 0, value.totalXp || 0, normalizedLastMessage, value.rank || 0]
                 );
                 return true;
-            
+
             case 'economy':
                 await this.query(
-                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at) 
-                     VALUES ($1, CURRENT_TIMESTAMP) 
+                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at)
+                     VALUES ($1, CURRENT_TIMESTAMP)
                      ON CONFLICT (id) DO NOTHING`,
                     [parsedKey.guildId]
                 );
                 
                 await this.query(
-                    `INSERT INTO ${pgConfig.tables.users} (id, created_at) 
-                     VALUES ($1, CURRENT_TIMESTAMP) 
+                    `INSERT INTO ${pgConfig.tables.users} (id, created_at)
+                     VALUES ($1, CURRENT_TIMESTAMP)
                      ON CONFLICT (id) DO NOTHING`,
                     [parsedKey.userId]
                 );
                 
                 await this.query(
-                    `INSERT INTO ${pgConfig.tables.economy} (guild_id, user_id, balance, bank, data, updated_at) 
-                     VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP) 
-                     ON CONFLICT (guild_id, user_id) DO UPDATE SET 
+                    `INSERT INTO ${pgConfig.tables.economy} (guild_id, user_id, balance, bank, data, updated_at)
+                     VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP)
+                     ON CONFLICT (guild_id, user_id) DO UPDATE SET
                      balance = $3, bank = $4, data = $5, updated_at = CURRENT_TIMESTAMP`,
                     [parsedKey.guildId, parsedKey.userId, value.wallet ?? value.balance ?? 0, value.bank ?? 0, value]
                 );
                 return true;
-            
+
             case 'afk_status':
                 await this.query(
-                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at) 
-                     VALUES ($1, CURRENT_TIMESTAMP) 
+                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at)
+                     VALUES ($1, CURRENT_TIMESTAMP)
                      ON CONFLICT (id) DO NOTHING`,
                     [parsedKey.guildId]
                 );
                 
                 await this.query(
-                    `INSERT INTO ${pgConfig.tables.users} (id, created_at) 
-                     VALUES ($1, CURRENT_TIMESTAMP) 
+                    `INSERT INTO ${pgConfig.tables.users} (id, created_at)
+                     VALUES ($1, CURRENT_TIMESTAMP)
                      ON CONFLICT (id) DO NOTHING`,
                     [parsedKey.userId]
                 );
                 
                 await this.query(
-                    `INSERT INTO ${pgConfig.tables.afk_status} (guild_id, user_id, reason, expires_at) 
-                     VALUES ($1, $2, $3, $4) 
-                     ON CONFLICT (guild_id, user_id) DO UPDATE SET 
+                    `INSERT INTO ${pgConfig.tables.afk_status} (guild_id, user_id, reason, expires_at)
+                     VALUES ($1, $2, $3, $4)
+                     ON CONFLICT (guild_id, user_id) DO UPDATE SET
                      reason = $3, expires_at = $4, status_at = CURRENT_TIMESTAMP`,
                     [parsedKey.guildId, parsedKey.userId, value.reason, (value.expiresAt ?? value.expires_at) ? new Date(value.expiresAt ?? value.expires_at) : null]
                 );
                 return true;
-            
+
             case 'ticket':
                 await this.query(
-                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at) 
-                     VALUES ($1, CURRENT_TIMESTAMP) 
+                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at)
+                     VALUES ($1, CURRENT_TIMESTAMP)
                      ON CONFLICT (id) DO NOTHING`,
                     [parsedKey.guildId]
                 );
-                
+
                 await this.query(
-                    `INSERT INTO ${pgConfig.tables.tickets} (guild_id, channel_id, data, expires_at) 
-                     VALUES ($1, $2, $3, $4) 
-                     ON CONFLICT (channel_id) DO UPDATE SET 
+                    `INSERT INTO ${pgConfig.tables.tickets} (guild_id, channel_id, data, expires_at)
+                     VALUES ($1, $2, $3, $4)
+                     ON CONFLICT (channel_id) DO UPDATE SET
                      data = $3, expires_at = $4, updated_at = CURRENT_TIMESTAMP`,
                     [parsedKey.guildId, parsedKey.channelId, value, ttl ? new Date(Date.now() + ttl * 1000) : null]
                 );
                 return true;
-            
+
             case 'counters':
                 await this.query(
-                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at) 
-                     VALUES ($1, CURRENT_TIMESTAMP) 
+                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at)
+                     VALUES ($1, CURRENT_TIMESTAMP)
                      ON CONFLICT (id) DO NOTHING`,
                     [parsedKey.guildId]
                 );
                 
                 const columnCheck = await this.query(`
-                    SELECT column_name 
-                    FROM information_schema.columns 
+                    SELECT column_name
+                    FROM information_schema.columns
                     WHERE table_name = '${pgConfig.tables.guilds}' AND column_name = 'counters'
                 `);
                 
@@ -984,7 +975,7 @@ class PostgreSQLDatabase {
                     logger.warn('Counters column does not exist, attempting to add it...');
                     try {
                         await this.query(`
-                            ALTER TABLE ${pgConfig.tables.guilds} 
+                            ALTER TABLE ${pgConfig.tables.guilds}
                             ADD COLUMN counters JSONB DEFAULT '[]'
                         `);
                         logger.info('Added counters column to guilds table');
@@ -1001,8 +992,8 @@ class PostgreSQLDatabase {
 
                 try {
                     await this.query(
-                        `INSERT INTO ${pgConfig.tables.guilds} (id, counters, updated_at) 
-                         VALUES ($1, $2::jsonb, CURRENT_TIMESTAMP) 
+                        `INSERT INTO ${pgConfig.tables.guilds} (id, counters, updated_at)
+                         VALUES ($1, $2::jsonb, CURRENT_TIMESTAMP)
                          ON CONFLICT (id) DO UPDATE SET counters = $2::jsonb, updated_at = CURRENT_TIMESTAMP`,
                         [parsedKey.guildId, jsonString]
                     );
@@ -1011,7 +1002,7 @@ class PostgreSQLDatabase {
                     throw queryError;
                 }
                 return true;
-            
+
             default:
                 throw unsupportedKeyError(parsedKey, 'write');
         }
@@ -1022,35 +1013,35 @@ class PostgreSQLDatabase {
             case 'guild_config':
                 await this.query(`DELETE FROM ${pgConfig.tables.guilds} WHERE id = $1`, [parsedKey.guildId]);
                 return true;
-            
+
             case 'guild_birthdays':
                 await this.query(`DELETE FROM ${pgConfig.tables.birthdays} WHERE guild_id = $1`, [parsedKey.guildId]);
                 return true;
-            
+
             case 'guild_giveaways':
                 await this.query(`DELETE FROM ${pgConfig.tables.giveaways} WHERE guild_id = $1`, [parsedKey.guildId]);
                 return true;
-            
+
             case 'welcome_config':
                 await this.query(`DELETE FROM ${pgConfig.tables.welcome_configs} WHERE guild_id = $1`, [parsedKey.guildId]);
                 return true;
-            
+
             case 'leveling_config':
                 await this.query(`DELETE FROM ${pgConfig.tables.leveling_configs} WHERE guild_id = $1`, [parsedKey.guildId]);
                 return true;
-            
+
             case 'user_level':
                 await this.query(`DELETE FROM ${pgConfig.tables.user_levels} WHERE guild_id = $1 AND user_id = $2`, [parsedKey.guildId, parsedKey.userId]);
                 return true;
-            
+
             case 'economy':
                 await this.query(`DELETE FROM ${pgConfig.tables.economy} WHERE guild_id = $1 AND user_id = $2`, [parsedKey.guildId, parsedKey.userId]);
                 return true;
-            
+
             case 'afk_status':
                 await this.query(`DELETE FROM ${pgConfig.tables.afk_status} WHERE guild_id = $1 AND user_id = $2`, [parsedKey.guildId, parsedKey.userId]);
                 return true;
-            
+
             case 'ticket':
                 await this.query(`DELETE FROM ${pgConfig.tables.tickets} WHERE guild_id = $1 AND channel_id = $2`, [parsedKey.guildId, parsedKey.channelId]);
                 return true;
@@ -1061,7 +1052,7 @@ class PostgreSQLDatabase {
                     [parsedKey.guildId],
                 );
                 return true;
-            
+
             default:
                 throw unsupportedKeyError(parsedKey, 'delete');
         }

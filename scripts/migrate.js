@@ -136,6 +136,11 @@ const migrate = async () => {
   try {
     logger.info('🚀 Starting database migration...');
 
+    const current = await getCurrentSchemaVersion(client);
+    if (current && Number(current.version) > EXPECTED_SCHEMA_VERSION) {
+      throw new Error(`This database is at v${current.version}, newer than this code (v${EXPECTED_SCHEMA_VERSION}). Nothing was changed.`);
+    }
+
     await createTables(client);
     await createIndexes(client);
     await createTriggers(client);

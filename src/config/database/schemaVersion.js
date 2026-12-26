@@ -1,7 +1,5 @@
-const rawSchemaVersion = Number.parseInt(process.env.SCHEMA_VERSION || '1', 10);
-
-export const EXPECTED_SCHEMA_VERSION = Number.isInteger(rawSchemaVersion) && rawSchemaVersion > 0
-    ? rawSchemaVersion
-    : 1;
-
-export const EXPECTED_SCHEMA_LABEL = process.env.SCHEMA_VERSION_LABEL || `baseline-v${EXPECTED_SCHEMA_VERSION}`;
+// Raise both whenever schema.js changes, so that `npm run migrate:check` and startup
+// notice a database that has not been upgraded. Not configurable on purpose: a value
+// from the environment could hide exactly that.
+export const EXPECTED_SCHEMA_VERSION = 2;
+export const EXPECTED_SCHEMA_LABEL = 'phase-1-2-launch-blockers';

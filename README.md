@@ -246,8 +246,10 @@ Notes:
 
 > **Note on database migrations:** Schema tables and legacy key migrations run
 > **automatically on startup**, so` managed hosts like **Railway** need no manual
-> migration step — just deploy/restart. To disable auto-migration set
-> `AUTO_MIGRATE=false`. You can still run a manual key migration locally with
+> migration step — just deploy/restart. Take a backup first: the bot before an upgrade
+> cannot use an upgraded database. To disable auto-migration set `AUTO_MIGRATE=false` and
+> run `npm run migrate` before each start of a new version; the bot refuses to start
+> until you do. You can still run a manual key migration locally with
 > `node scripts/migrate-keys.js --dry-run` (preview) or `node scripts/migrate-keys.js`.
 <a name="bot-intents"></a>
 

@@ -6,17 +6,17 @@ import { EXPECTED_SCHEMA_VERSION, EXPECTED_SCHEMA_LABEL } from './config/databas
 export function createWebApp(bot) {
   const app = express();
   const corsOrigin = bot.config.api?.cors?.origin || '*';
-  
+
   app.use((req, res, next) => {
     const allowedOrigins = Array.isArray(corsOrigin) ? corsOrigin : [corsOrigin];
     const origin = req.headers.origin;
-    
+
     if (allowedOrigins.includes('*') || allowedOrigins.includes(origin)) {
       res.header('Access-Control-Allow-Origin', origin || '*');
     }
     res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-    
+
     if (req.method === 'OPTIONS') {
       return res.sendStatus(200);
     }
@@ -26,22 +26,22 @@ export function createWebApp(bot) {
   const requestCounts = new Map();
   const windowMs = bot.config.api?.rateLimit?.windowMs || 60000;
   const maxRequests = bot.config.api?.rateLimit?.max || 100;
-  
+
   app.use((req, res, next) => {
     const ip = req.ip;
     const now = Date.now();
     const windowStart = now - windowMs;
-    
+
     if (!requestCounts.has(ip)) {
       requestCounts.set(ip, []);
     }
-    
+
     const times = requestCounts.get(ip).filter(t => t > windowStart);
-    
+
     if (times.length >= maxRequests) {
       return res.status(429).json({ error: 'Too many requests' });
     }
-    
+
     times.push(now);
     requestCounts.set(ip, times);
     next();
@@ -78,7 +78,7 @@ export function createWebApp(bot) {
   });
 
   app.get('/', (req, res) => {
-    res.status(200).json({ 
+    res.status(200).json({
       message: 'TitanBot System Online',
       version: pkg.version,
       timestamp: new Date().toISOString()

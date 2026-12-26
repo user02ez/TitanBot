@@ -65,7 +65,7 @@ export default {
 async function sendGoodbye(member) {
     const { guild, user } = member;
     const welcomeConfig = await getWelcomeConfig(member.client, guild.id);
-    
+
     const goodbyeChannelId = welcomeConfig?.goodbyeChannelId;
 
     if (welcomeConfig?.goodbyeEnabled && goodbyeChannelId) {
