@@ -4,15 +4,12 @@ import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import { logger } from './logger.js';
 import { TitanBotError, ErrorTypes } from './errorHandler.js';
 import { unwrapReplitData } from './database.js';
+import { getGuildGiveawaysKey } from './database/keys.js';
 import { 
     createGiveawayEmbed as createGiveawayEmbedService,
     createGiveawayButtons as createGiveawayButtonsService,
     selectWinners as selectWinnersService
 } from '../services/giveawayService.js';
-
-export function giveawayKey(guildId) {
-    return `guild:${guildId}:giveaways`;
-}
 
 function arrayToGiveawayMap(giveaways) {
     const map = {};
@@ -27,7 +24,7 @@ function arrayToGiveawayMap(giveaways) {
 }
 
 export async function getGuildGiveaways(client, guildId) {
-    const giveaways = unwrapReplitData(await client.db.get(giveawayKey(guildId), {}));
+    const giveaways = unwrapReplitData(await client.db.get(getGuildGiveawaysKey(guildId), {}));
 
     if (Array.isArray(giveaways)) {
         return giveaways;
@@ -37,7 +34,7 @@ export async function getGuildGiveaways(client, guildId) {
 
 /** Read, change and save a guild's giveaways without losing a concurrent change. */
 async function updateGuildGiveaways(client, guildId, change) {
-    const key = giveawayKey(guildId);
+    const key = getGuildGiveawaysKey(guildId);
 
     return await client.db.transaction(async () => {
         const giveawayMap = arrayToGiveawayMap(await getGuildGiveaways(client, guildId));

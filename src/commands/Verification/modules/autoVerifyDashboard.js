@@ -256,8 +256,15 @@ export default {
                         await handleCriteria(btnInteraction, interaction, guildConfig, guildId, client);
                     } else if (btnInteraction.customId === `autoverify_cfg_toggle_${guildId}`) {
                         await btnInteraction.deferUpdate().catch(() => null);
-                        guildConfig.verification.autoVerify.enabled = !guildConfig.verification.autoVerify.enabled;
-                        await setGuildConfig(client, guildId, guildConfig);
+                        const { autoVerify } = guildConfig.verification;
+                        const previous = autoVerify.enabled;
+                        autoVerify.enabled = !previous;
+                        try {
+                            await setGuildConfig(client, guildId, guildConfig);
+                        } catch (error) {
+                            autoVerify.enabled = previous;
+                            throw error;
+                        }
                         
                         await btnInteraction.followUp({
                             embeds: [

@@ -71,6 +71,7 @@ import {
     getJoinToCreateConfigKey,
     getWelcomeConfigKey,
     getGuildBirthdaysKey,
+    getGuildGiveawaysKey,
 } from './database/keys.js';
 
 export async function insertVerificationAudit(record) {
@@ -137,15 +138,16 @@ export async function getEndedGiveaways() {
 
 /**
  * Matched on message ID, not row ID: saving any giveaway rewrites the guild's rows
- * with new row IDs, so a row ID read earlier can already be stale.
+ * with new row IDs, so a row ID read earlier can already be stale. The lock keeps
+ * this from landing in the middle of such a rewrite, which would undo it.
  */
 export async function markGiveawayEnded(guildId, messageId, endedData) {
-    const result = await db.query(
+    const result = await db.transaction(() => db.query(
         `UPDATE ${pgConfig.tables.giveaways}
          SET data = $1, updated_at = NOW()
          WHERE guild_id = $2 AND message_id = $3`,
         [endedData, guildId, messageId],
-    );
+    ), { lockKey: getGuildGiveawaysKey(guildId) });
 
     if (result.rowCount === 0) {
         throw createError(

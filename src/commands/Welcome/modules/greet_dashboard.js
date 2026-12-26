@@ -263,6 +263,17 @@ export default {
                 time: 600_000,
             });
 
+            const toggleSetting = async (key) => {
+                const previous = cfg[key];
+                cfg[key] = !previous;
+                try {
+                    await saveWelcomeConfig(client, guildId, cfg);
+                } catch (error) {
+                    cfg[key] = previous;
+                    throw error;
+                }
+            };
+
             btnCollector.on('collect', async btnInteraction => {
                 try {
                     if (!await deferComponent(btnInteraction)) {
@@ -272,8 +283,7 @@ export default {
                     const customId = btnInteraction.customId;
 
                     if (customId === `greet_cfg_toggle_welcome_${guildId}`) {
-                        cfg.enabled = !cfg.enabled;
-                        await saveWelcomeConfig(client, guildId, cfg);
+                        await toggleSetting('enabled');
                         await sendEphemeralFollowUp(btnInteraction, {
                             embeds: [
                                 successEmbed(
@@ -283,8 +293,7 @@ export default {
                             ],
                         });
                     } else if (customId === `greet_cfg_toggle_goodbye_${guildId}`) {
-                        cfg.goodbyeEnabled = !cfg.goodbyeEnabled;
-                        await saveWelcomeConfig(client, guildId, cfg);
+                        await toggleSetting('goodbyeEnabled');
                         await sendEphemeralFollowUp(btnInteraction, {
                             embeds: [
                                 successEmbed(
@@ -294,8 +303,7 @@ export default {
                             ],
                         });
                     } else if (customId === `greet_cfg_ping_welcome_${guildId}`) {
-                        cfg.welcomePing = !cfg.welcomePing;
-                        await saveWelcomeConfig(client, guildId, cfg);
+                        await toggleSetting('welcomePing');
                         await sendEphemeralFollowUp(btnInteraction, {
                             embeds: [
                                 successEmbed(
@@ -305,8 +313,7 @@ export default {
                             ],
                         });
                     } else if (customId === `greet_cfg_ping_goodbye_${guildId}`) {
-                        cfg.goodbyePing = !cfg.goodbyePing;
-                        await saveWelcomeConfig(client, guildId, cfg);
+                        await toggleSetting('goodbyePing');
                         await sendEphemeralFollowUp(btnInteraction, {
                             embeds: [
                                 successEmbed(

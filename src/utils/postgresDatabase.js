@@ -425,6 +425,13 @@ class PostgreSQLDatabase {
 
         const transaction = { client, finished: false };
         let releaseError;
+        // The pool only listens for errors on idle connections. Without this, losing
+        // the database during a transaction would crash the whole process.
+        const onConnectionError = (error) => {
+            releaseError = error;
+            logger.error('PostgreSQL connection lost during a transaction:', error);
+        };
+        client.on('error', onConnectionError);
 
         try {
             return await this.transactionStorage.run(transaction, async () => {
@@ -448,6 +455,7 @@ class PostgreSQLDatabase {
             throw error;
         } finally {
             transaction.finished = true;
+            client.removeListener('error', onConnectionError);
             client.release(releaseError);
         }
     }

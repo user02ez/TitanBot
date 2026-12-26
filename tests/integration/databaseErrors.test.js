@@ -55,6 +55,18 @@ test('a transaction saves everything or nothing', async () => {
     assert.equal(await getFromDb('tx:b'), null);
 });
 
+test('losing the connection during a transaction fails that transaction, not the bot', async () => {
+    await setInDb('lost', 1);
+    await assert.rejects(db.transaction(async () => {
+        await setInDb('lost', 2);
+        const { rows: [{ pid }] } = await db.query('SELECT pg_backend_pid() AS pid');
+        await pgDb.pool.query('SELECT pg_terminate_backend($1)', [pid]);
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        await setInDb('lost', 3);
+    }), isDatabaseError);
+    assert.equal(await getFromDb('lost'), 1);
+});
+
 test('a transaction that swallowed a query error is reported as failed', async () => {
     await assert.rejects(db.transaction(async () => {
         await setInDb('tx:c', 1);
