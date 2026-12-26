@@ -5,6 +5,7 @@ import { logger } from '../../utils/logger.js';
 import { InteractionHelper } from '../../utils/interactionHelper.js';
 import { getGuildConfig } from '../../services/config/guildConfig.js';
 import { ErrorTypes, replyUserError } from '../../utils/errorHandler.js';
+import { getRoleGrantProblem } from '../../utils/roleSafety.js';
 
 function createAutoroleInfoEmbed(description) {
     return new EmbedBuilder()
@@ -58,7 +59,8 @@ export default {
         const subcommand = options.getSubcommand();
 
         if (subcommand === 'add') {
-            const role = options.getRole('role');
+            // Prefix commands return a promise here.
+            const role = await options.getRole('role');
 
             const guildConfig = await getGuildConfig(client, guild.id);
             const verificationEnabled = Boolean(guildConfig.verification?.enabled);
@@ -68,9 +70,10 @@ export default {
                 return await replyUserError(interaction, { type: ErrorTypes.UNKNOWN, message: 'You cannot add AutoRole while the verification system or AutoVerify is enabled. Disable those first.' });
             }
             
-            if (role.position >= guild.members.me.roles.highest.position) {
-                logger.warn(`[Autorole] User ${interaction.user.tag} tried to add role ${role.name} (${role.id}) higher than bot's highest role in ${guild.name}`);
-                return await replyUserError(interaction, { type: ErrorTypes.UNKNOWN, message: 'I can\'t assign roles that are higher than my highest role.' });
+            const problem = getRoleGrantProblem(role);
+            if (problem) {
+                logger.warn(`[Autorole] ${interaction.user.tag} tried to add role ${role?.id} in ${guild.name}: ${problem}`);
+                return await replyUserError(interaction, { type: ErrorTypes.VALIDATION, message: problem });
             }
 
             try {
@@ -103,7 +106,10 @@ export default {
         } 
         
         else if (subcommand === 'remove') {
-            const role = options.getRole('role');
+            const role = await options.getRole('role');
+            if (!role) {
+                return await replyUserError(interaction, { type: ErrorTypes.USER_INPUT, message: 'That role no longer exists.' });
+            }
 
             try {
                 const config = await getWelcomeConfig(client, guild.id);

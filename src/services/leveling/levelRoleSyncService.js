@@ -1,4 +1,5 @@
 import { logger } from '../../utils/logger.js';
+import { getRoleGrantProblem } from '../../utils/roleSafety.js';
 import { getLevelingConfig, getUserLevelData, saveLevelingConfig } from './leveling.js';
 
 import { getUserLevelPrefix } from '../../utils/database/keys.js';
@@ -71,8 +72,17 @@ export async function reconcileLevelRoles(client, guildId = null) {
             }
 
             if (configChanged) {
-                cfg.roleRewards = rewards;
+                cfg.roleRewards = { ...rewards };
                 await saveLevelingConfig(client, guild.id, cfg);
+            }
+
+            // Left in the config so staff can fix the role, but not handed out.
+            for (const [level, roleId] of Object.entries(rewards)) {
+                const problem = getRoleGrantProblem(guild.roles.cache.get(roleId));
+                if (problem) {
+                    delete rewards[level];
+                    logger.warn(`Level ${level} reward role ${roleId} skipped in guild ${guild.id}: ${problem}`);
+                }
             }
 
             if (Object.keys(rewards).length === 0) continue;

@@ -5,6 +5,7 @@ import { getWelcomeConfig } from '../utils/database.js';
 import { formatWelcomeMessage } from '../utils/welcome.js';
 import { logEvent, EVENT_TYPES } from '../services/loggingService.js';
 import { logger } from '../utils/logger.js';
+import { grantRoleIfSafe } from '../utils/roleSafety.js';
 
 export default {
   name: Events.GuildMemberAdd,
@@ -163,7 +164,7 @@ async function handleVerification(member, guild, verificationConfig, client) {
 
 async function assignRoleSafely(member, role) {
     try {
-        await member.roles.add(role);
+        await grantRoleIfSafe(member, role, 'Auto-role on join');
     } catch (error) {
         logger.warn(`Failed to assign role ${role.id} to member ${member.id}:`, error);
     }

@@ -4,6 +4,7 @@ import { logger } from '../../utils/logger.js';
 import { getLevelingConfig, getXpForLevel, getUserLevelData, saveUserLevelData } from './leveling.js';
 import { logEvent, EVENT_TYPES } from '../loggingService.js';
 import { formatLogLine } from '../../utils/logging/logEmbeds.js';
+import { grantRoleIfSafe } from '../../utils/roleSafety.js';
 import { Mutex } from '../../utils/mutex.js';
 import { wrapServiceBoundary } from '../../utils/errorHandler.js';
 
@@ -106,8 +107,9 @@ async function awardRoleReward(guild, member, roleId, level) {
       return;
     }
 
-    await member.roles.add(role, `Level ${level} reward`);
-    logger.info(`✅ Awarded role ${role.name} to ${member.user.tag} for reaching level ${level}`);
+    if (await grantRoleIfSafe(member, role, `Level ${level} reward`)) {
+      logger.info(`✅ Awarded role ${role.name} to ${member.user.tag} for reaching level ${level}`);
+    }
   } catch (error) {
     logger.error(`Failed to award role reward to ${member.user.id}:`, error);
   }

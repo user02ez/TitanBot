@@ -21,6 +21,7 @@ import { successEmbed } from '../../../utils/embeds.js';
 import { logger } from '../../../utils/logger.js';
 import { TitanBotError, ErrorTypes, replyUserError } from '../../../utils/errorHandler.js';
 import { getLevelingConfig, saveLevelingConfig } from '../../../services/leveling/leveling.js';
+import { getRoleGrantProblem } from '../../../utils/roleSafety.js';
 import { botHasPermission } from '../../../utils/permissionGuard.js';
 import { startDashboardSession } from '../../../utils/dashboardSession.js';
 
@@ -291,6 +292,13 @@ async function handleRoleRewardAdd(selectInteraction, rootInteraction, cfg, guil
     }
 
     const roleId = submitted.fields.getField('reward_role').values[0];
+
+    const role = await submitted.guild.roles.fetch(roleId).catch(() => null);
+    const problem = getRoleGrantProblem(role);
+    if (problem) {
+        await replyUserError(submitted, { type: ErrorTypes.VALIDATION, message: problem });
+        return;
+    }
 
     cfg.roleRewards = cfg.roleRewards ?? {};
     cfg.roleRewards[level] = roleId;
