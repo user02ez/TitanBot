@@ -20,8 +20,10 @@ async function persistReactionRoleMessageId(client, guildId, panelData, messageI
     const oldKey = getReactionRoleKey(guildId, panelData.messageId);
     panelData.messageId = messageId;
     const newKey = getReactionRoleKey(guildId, messageId);
-    await client.db.set(newKey, panelData);
-    await client.db.delete(oldKey).catch(() => {});
+    await client.db.transaction(async () => {
+        await client.db.set(newKey, panelData);
+        await client.db.delete(oldKey);
+    });
 }
 
 export async function reconcileTicketPanels(client) {

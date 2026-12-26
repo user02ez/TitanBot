@@ -1,4 +1,3 @@
-import { logger } from '../logger.js';
 import { GUILD_CONFIG_DEFAULTS } from '../../config/guild/guildConfigDefaults.js';
 import { normalizeGuildConfig, validateGuildConfigOrThrow } from '../schemas.js';
 import { createError, ErrorTypes } from '../errorHandler.js';
@@ -17,42 +16,22 @@ export function unwrapReplitData(data) {
 }
 
 /**
- * Low-level guild config read. Returns normalized config with defaults;
- * never throws — callers use the guild config service for typed errors.
+ * Low-level guild config read. Defaults mean the guild has no saved config yet.
+ * Throws if the read fails, so a failed read can never be merged and saved back
+ * over the real configuration.
  */
 export async function readGuildConfig(client, guildId, context = {}) {
-    try {
-        if (!client?.db || typeof client.db.get !== 'function') {
-            logger.warn(`Database unavailable for readGuildConfig in guild ${guildId}`);
-            return normalizeGuildConfig({}, GUILD_CONFIG_DEFAULTS);
-        }
-
-        if (typeof client.db.isAvailable === 'function' && !client.db.isAvailable()) {
-            logger.warn(`PostgreSQL unavailable for readGuildConfig in guild ${guildId}`, {
-                traceId: context.traceId,
-                guildId,
-            });
-            return normalizeGuildConfig({}, GUILD_CONFIG_DEFAULTS);
-        }
-
-        const rawConfig = await client.db.get(getGuildConfigKey(guildId), null);
-
-        if (rawConfig === null) {
-            return normalizeGuildConfig({}, GUILD_CONFIG_DEFAULTS);
-        }
-
-        const cleanedConfig = unwrapReplitData(rawConfig);
-        return normalizeGuildConfig(cleanedConfig, GUILD_CONFIG_DEFAULTS);
-    } catch (error) {
-        logger.error(`Error fetching config for guild ${guildId}`, {
-            error,
-            traceId: context.traceId,
-            guildId,
-            userId: context.userId,
-            command: context.command,
-        });
-        return normalizeGuildConfig({}, GUILD_CONFIG_DEFAULTS);
+    if (!client?.db || typeof client.db.get !== 'function') {
+        throw createError(
+            'Database client unavailable for guild config read',
+            ErrorTypes.DATABASE,
+            'Failed to load server configuration. The database is unavailable.',
+            { guildId, ...context },
+        );
     }
+
+    const rawConfig = await client.db.get(getGuildConfigKey(guildId), null);
+    return normalizeGuildConfig(unwrapReplitData(rawConfig) ?? {}, GUILD_CONFIG_DEFAULTS);
 }
 
 /**
@@ -69,16 +48,6 @@ export async function writeGuildConfig(client, guildId, config, context = {}) {
     }
 
     const validated = validateGuildConfigOrThrow(config, { guildId, ...context });
-    const saved = await client.db.set(getGuildConfigKey(guildId), validated);
-
-    if (!saved) {
-        throw createError(
-            'Guild config write rejected by database layer',
-            ErrorTypes.DATABASE,
-            'Failed to save server configuration. Please try again.',
-            { guildId, ...context },
-        );
-    }
-
+    await client.db.set(getGuildConfigKey(guildId), validated);
     return validated;
 }

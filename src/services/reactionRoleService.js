@@ -356,7 +356,7 @@ export async function getAllReactionRoleMessages(client, guildId) {
                 }
             } catch (dataError) {
                 logger.warn(`Error getting data for reaction role key ${key}:`, dataError);
-                
+                throw dataError;
             }
         }
 

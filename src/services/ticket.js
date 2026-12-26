@@ -207,7 +207,15 @@ export async function createTicket(guild, member, categoryId, reason = 'No reaso
       reason,
     };
     
-    await saveTicketData(guild.id, channel.id, ticketData);
+    try {
+      await saveTicketData(guild.id, channel.id, ticketData);
+    } catch (error) {
+      // Without its record the ticket cannot be claimed or closed, so remove the channel.
+      await channel.delete('Ticket could not be saved').catch((deleteError) => {
+        logger.error(`Could not remove unsaved ticket channel ${channel.id}:`, deleteError);
+      });
+      throw error;
+    }
     
     const priorityInfo = PRIORITY_MAP[priority] || PRIORITY_MAP.none;
     

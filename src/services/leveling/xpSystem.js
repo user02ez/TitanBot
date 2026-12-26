@@ -41,9 +41,15 @@ export const addXp = wrapServiceBoundary(async function addXp(client, guild, mem
       xpNeededForNextLevel = getXpForLevel(levelData.level);
 
       logger.info(`🎉 ${member.user.tag} leveled up to level ${levelData.level} in ${guild.name}`);
+    }
 
-      if (config.roleRewards && config.roleRewards[levelData.level]) {
-        await awardRoleReward(guild, member, config.roleRewards[levelData.level], levelData.level);
+    // Save before rewarding or announcing. If the save fails, neither happens and the
+    // member levels up normally on a later message.
+    await saveUserLevelData(client, guild.id, member.user.id, levelData);
+
+    for (let level = initialLevel + 1; level <= levelData.level; level += 1) {
+      if (config.roleRewards?.[level]) {
+        await awardRoleReward(guild, member, config.roleRewards[level], level);
       }
     }
 
@@ -72,8 +78,6 @@ export const addXp = wrapServiceBoundary(async function addXp(client, guild, mem
         logger.debug('Failed to log leveling event:', logError.message);
       }
     }
-
-    await saveUserLevelData(client, guild.id, member.user.id, levelData);
 
     return {
       level: levelData.level,

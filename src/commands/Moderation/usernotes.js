@@ -1,7 +1,7 @@
 import { SlashCommandBuilder, PermissionFlagsBits, MessageFlags } from 'discord.js';
 import { createEmbed, successEmbed, infoEmbed, warningEmbed } from '../../utils/embeds.js';
 import { logger } from '../../utils/logger.js';
-import { getFromDb, setInDb, deleteFromDb, getUserNotesKey, getUserNotesListKey } from '../../utils/database.js';
+import { db, getFromDb, setInDb, getUserNotesKey } from '../../utils/database.js';
 import { sanitizeInput } from '../../utils/validation.js';
 
 import { InteractionHelper } from '../../utils/interactionHelper.js';
@@ -113,10 +113,20 @@ export default {
             }
         } catch (error) {
             logger.error(`Error in usernotes command (${subcommand}):`, error);
-            return await replyUserError(interaction, { type: ErrorTypes.UNKNOWN, message: 'An error occurred while processing your request. Please try again later.' });
+            throw error;
         }
     }
 };
+
+/** Change a member's notes without losing a note added at the same moment. */
+async function updateNotes(guildId, userId, change) {
+    const key = getUserNotesKey(guildId, userId);
+    return await db.transaction(async () => {
+        const next = change(await getFromDb(key, []));
+        await setInDb(key, next);
+        return next;
+    }, { lockKey: key });
+}
 
 async function handleAddNote(interaction, targetUser, notes, guildId) {
     let note = interaction.options.getString("note").trim();
@@ -141,10 +151,7 @@ async function handleAddNote(interaction, targetUser, notes, guildId) {
         timestamp: new Date().toISOString()
     };
 
-    notes.push(noteData);
-
-    const notesKey = getUserNotesKey(guildId, targetUser.id);
-    await setInDb(notesKey, notes);
+    notes = await updateNotes(guildId, targetUser.id, (current) => [...current, noteData]);
 
     const typeInfo = getNoteTypeInfo(type);
 
@@ -210,11 +217,7 @@ async function handleRemoveNote(interaction, targetUser, notes, guildId) {
     // against the same ordering to delete the note the user actually sees.
     const sortedNotes = [...notes].sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
     const removedNote = sortedNotes[index];
-    const originalIndex = notes.indexOf(removedNote);
-    notes.splice(originalIndex, 1);
-
-    const notesKey = getUserNotesKey(guildId, targetUser.id);
-    await setInDb(notesKey, notes);
+    notes = await updateNotes(guildId, targetUser.id, (current) => current.filter((note) => note.id !== removedNote.id));
 
     const typeInfo = getNoteTypeInfo(removedNote.type);
 
@@ -244,10 +247,7 @@ async function handleClearNotes(interaction, targetUser, notes, guildId) {
         });
     }
 
-    notes.length = 0;
-
-    const notesKey = getUserNotesKey(guildId, targetUser.id);
-    await setInDb(notesKey, notes);
+    await updateNotes(guildId, targetUser.id, () => []);
 
     return InteractionHelper.safeReply(interaction, {
         embeds: [

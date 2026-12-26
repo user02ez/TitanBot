@@ -388,7 +388,7 @@ export async function toggleEventLogging(client, guildId, eventTypes, enabled) {
     return true;
   } catch (error) {
     logger.error('Error toggling event logging:', error);
-    return false;
+    throw error;
   }
 }
 
@@ -412,7 +412,7 @@ export async function setLogChannel(client, guildId, destination, channelId) {
     return true;
   } catch (error) {
     logger.error('Error setting log channel:', error);
-    return false;
+    throw error;
   }
 }
 
@@ -429,7 +429,7 @@ export async function setLoggingEnabled(client, guildId, enabled) {
     return true;
   } catch (error) {
     logger.error('Error setting logging enabled:', error);
-    return false;
+    throw error;
   }
 }
 
@@ -456,7 +456,7 @@ export async function updateIgnoreList(client, guildId, { action, type, id }) {
     return true;
   } catch (error) {
     logger.error('Error updating ignore list:', error);
-    return false;
+    throw error;
   }
 }
 

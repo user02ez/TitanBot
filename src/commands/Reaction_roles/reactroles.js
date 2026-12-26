@@ -506,8 +506,10 @@ async function migrateReactionRoleMessageId(client, guildId, panelData, newMessa
     if (!newMessageId || panelData.messageId === newMessageId) return;
     const oldKey = getReactionRoleKey(guildId, panelData.messageId);
     panelData.messageId = newMessageId;
-    await client.db.set(getReactionRoleKey(guildId, newMessageId), panelData);
-    await client.db.delete(oldKey).catch(() => {});
+    await client.db.transaction(async () => {
+        await client.db.set(getReactionRoleKey(guildId, newMessageId), panelData);
+        await client.db.delete(oldKey);
+    });
 }
 
 async function repostReactionRolePanel(guild, panelData, client, guildId, fallbackEmbed = null) {

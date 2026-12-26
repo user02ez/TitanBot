@@ -27,99 +27,68 @@ function arrayToGiveawayMap(giveaways) {
 }
 
 export async function getGuildGiveaways(client, guildId) {
-    try {
-        if (!client.db) {
-            logger.warn('Database not available for getGuildGiveaways');
-            return [];
-        }
+    const giveaways = unwrapReplitData(await client.db.get(giveawayKey(guildId), {}));
 
-        const key = giveawayKey(guildId);
-        const giveaways = await client.db.get(key, {});
-        const unwrappedGiveaways = unwrapReplitData(giveaways);
-
-        if (typeof unwrappedGiveaways === 'object' && !Array.isArray(unwrappedGiveaways)) {
-            return Object.values(unwrappedGiveaways || {});
-        }
-        return Array.isArray(unwrappedGiveaways) ? unwrappedGiveaways : [];
-    } catch (error) {
-        logger.error(`Error getting giveaways for guild ${guildId}:`, error);
-        return [];
+    if (Array.isArray(giveaways)) {
+        return giveaways;
     }
+    return typeof giveaways === 'object' ? Object.values(giveaways || {}) : [];
+}
+
+/** Read, change and save a guild's giveaways without losing a concurrent change. */
+async function updateGuildGiveaways(client, guildId, change) {
+    const key = giveawayKey(guildId);
+
+    return await client.db.transaction(async () => {
+        const giveawayMap = arrayToGiveawayMap(await getGuildGiveaways(client, guildId));
+        const changed = change(giveawayMap);
+        if (changed) {
+            await client.db.set(key, giveawayMap);
+        }
+        return changed;
+    }, { lockKey: key });
 }
 
 export async function saveGiveaway(client, guildId, giveawayData) {
-    try {
-        if (!client.db) {
-            logger.warn('Database not available for saveGiveaway');
-            return false;
-        }
-
-        if (!giveawayData || !giveawayData.messageId) {
-            throw new TitanBotError(
-                'Invalid giveaway data: missing messageId',
-                ErrorTypes.VALIDATION,
-                'Cannot save giveaway without a message ID.',
-                { giveawayData }
-            );
-        }
-
-        const key = giveawayKey(guildId);
-        const giveaways = await getGuildGiveaways(client, guildId);
-
-        const giveawayMap = arrayToGiveawayMap(giveaways);
-        giveawayMap[giveawayData.messageId] = giveawayData;
-        
-        await client.db.set(key, giveawayMap);
-        
-        logger.debug(`Saved giveaway ${giveawayData.messageId} in guild ${guildId}`);
-        return true;
-    } catch (error) {
-        logger.error(`Error saving giveaway in guild ${guildId}:`, error);
-        if (error instanceof TitanBotError) {
-            throw error;
-        }
-        return false;
+    if (!giveawayData || !giveawayData.messageId) {
+        throw new TitanBotError(
+            'Invalid giveaway data: missing messageId',
+            ErrorTypes.VALIDATION,
+            'Cannot save giveaway without a message ID.',
+            { giveawayData }
+        );
     }
+
+    await updateGuildGiveaways(client, guildId, (giveawayMap) => {
+        giveawayMap[giveawayData.messageId] = giveawayData;
+        return true;
+    });
+
+    logger.debug(`Saved giveaway ${giveawayData.messageId} in guild ${guildId}`);
+    return true;
 }
 
+/** Returns false only when there was no such giveaway. Throws if the delete fails. */
 export async function deleteGiveaway(client, guildId, messageId) {
-    try {
-        if (!client.db) {
-            logger.warn('Database not available for deleteGiveaway');
-            return false;
-        }
-
-        if (!messageId) {
-            throw new TitanBotError(
-                'Missing messageId parameter',
-                ErrorTypes.VALIDATION,
-                'Cannot delete giveaway without a message ID.',
-                { messageId }
-            );
-        }
-
-        const key = giveawayKey(guildId);
-        const giveaways = await getGuildGiveaways(client, guildId);
-
-        const giveawayMap = arrayToGiveawayMap(giveaways);
-        
-        if (!giveawayMap[messageId]) {
-            logger.debug(`Giveaway not found for deletion: ${messageId} in guild ${guildId}`);
-            return false;
-        }
-        
-        delete giveawayMap[messageId];
-        await client.db.set(key, giveawayMap);
-        
-        logger.debug(`Deleted giveaway ${messageId} from guild ${guildId}`);
-        return true;
-    } catch (error) {
-        logger.error(`Error deleting giveaway ${messageId} in guild ${guildId}:`, error);
-        if (error instanceof TitanBotError) {
-            throw error;
-        }
-        return false;
+    if (!messageId) {
+        throw new TitanBotError(
+            'Missing messageId parameter',
+            ErrorTypes.VALIDATION,
+            'Cannot delete giveaway without a message ID.',
+            { messageId }
+        );
     }
+
+    const deleted = await updateGuildGiveaways(client, guildId, (giveawayMap) => {
+        if (!giveawayMap[messageId]) {
+            return false;
+        }
+        delete giveawayMap[messageId];
+        return true;
+    });
+
+    logger.debug(`Giveaway ${messageId} in guild ${guildId}: ${deleted ? 'deleted' : 'not found'}`);
+    return deleted;
 }
 
 export function createGiveawayEmbed(giveaway, status, winners = []) {

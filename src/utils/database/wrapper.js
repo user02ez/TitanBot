@@ -121,6 +121,16 @@ class DatabaseWrapper {
         return newValue;
     }
 
+    /** Parameterized SQL on the current transaction, or on the pool. Throws on failure. */
+    async query(text, params) {
+        return this.db.query(text, params);
+    }
+
+    /** Run every read and write inside fn atomically. See PostgreSQLDatabase.transaction. */
+    async transaction(fn, options) {
+        return this.db.transaction(fn, options);
+    }
+
     isDegraded() {
         return this.useFallback;
     }
@@ -163,32 +173,20 @@ export async function initializeDatabase() {
     }
 }
 
+/** Returns defaultValue only when the key has no value. Throws if the read fails. */
 export async function getFromDb(key, defaultValue = null) {
-    try {
-        const value = await db.get(key);
-        return value === null ? defaultValue : value;
-    } catch (error) {
-        logger.error(`Error getting value for key ${key}:`, error);
-        return defaultValue;
-    }
+    const value = await db.get(key);
+    return value === null ? defaultValue : value;
 }
 
+/** Throws if the write fails; returning means it was saved. */
 export async function setInDb(key, value, ttl = null) {
-    try {
-        await db.set(key, value, ttl);
-        return true;
-    } catch (error) {
-        logger.error(`Error setting value for key ${key}:`, error);
-        return false;
-    }
+    await db.set(key, value, ttl);
+    return true;
 }
 
+/** Throws if the delete fails. */
 export async function deleteFromDb(key) {
-    try {
-        await db.delete(key);
-        return true;
-    } catch (error) {
-        logger.error(`Error deleting key ${key}:`, error);
-        return false;
-    }
+    await db.delete(key);
+    return true;
 }

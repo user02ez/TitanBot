@@ -107,14 +107,14 @@ export default {
                 logger.debug(`Removed ${userApplications.length} applications for user ${user.id} in guild ${guild.id}`);
             }
         } catch (error) {
-            logger.debug('Error handling applications on member leave:', error);
+            logger.error('Error handling applications on member leave:', error);
         }
 
         try {
             await deleteUserLevelData(member.client, guild.id, user.id);
             logger.debug(`Removed leveling data for user ${user.id} in guild ${guild.id}`);
         } catch (error) {
-            logger.debug('Error handling leveling data on member leave:', error);
+            logger.error('Error handling leveling data on member leave:', error);
         }
         
     } catch (error) {

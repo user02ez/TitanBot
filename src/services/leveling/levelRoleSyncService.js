@@ -10,7 +10,7 @@ async function listLevelUserIds(client, guildId) {
     const userIds = new Set();
 
     for (const prefix of prefixes) {
-        let keys = await client.db.list(prefix).catch(() => []);
+        let keys = await client.db.list(prefix);
         if (!Array.isArray(keys)) {
             keys = typeof keys === 'object' && keys !== null ? Object.keys(keys) : [];
         }

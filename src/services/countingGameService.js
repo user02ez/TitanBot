@@ -1,5 +1,3 @@
-import { logger } from '../utils/logger.js';
-
 const COUNTING_GAME_KEY_PREFIX = 'countingGame:';
 
 const COUNTING_SYSTEMS = {
@@ -199,13 +197,7 @@ function getStorageKey(guildId) {
 }
 
 export async function getCountingGameConfig(client, guildId) {
-  try {
-    const rawState = await client.db.get(getStorageKey(guildId));
-    return normalizeCountingGame(rawState);
-  } catch (error) {
-    logger.error('Failed to load counting game config:', { guildId, error });
-    return normalizeCountingGame();
-  }
+  return normalizeCountingGame(await client.db.get(getStorageKey(guildId)));
 }
 
 export async function saveCountingGameConfig(client, guildId, state) {

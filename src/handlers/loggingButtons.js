@@ -182,8 +182,9 @@ async function handleAddFilterModal(interaction) {
 
   await interaction.showModal(modal);
 
+  let modalSubmission;
   try {
-    const modalSubmission = await interaction.awaitModalSubmit({
+    modalSubmission = await interaction.awaitModalSubmit({
       time: 5 * 60 * 1000,
       filter: (i) => i.user.id === interaction.user.id && i.customId === modalCustomId,
     });
@@ -217,6 +218,9 @@ async function handleAddFilterModal(interaction) {
       return;
     }
     logger.error('Error in add filter modal:', error);
+    if (modalSubmission) {
+      await handleInteractionError(modalSubmission, error, { type: 'modal', handler: 'log_filter_add' });
+    }
   }
 }
 
@@ -271,8 +275,9 @@ async function handleRemoveFilterModal(interaction) {
 
   await interaction.showModal(modal);
 
+  let modalSubmission;
   try {
-    const modalSubmission = await interaction.awaitModalSubmit({
+    modalSubmission = await interaction.awaitModalSubmit({
       time: 5 * 60 * 1000,
       filter: (i) => i.user.id === interaction.user.id && i.customId === modalCustomId,
     });
@@ -301,6 +306,9 @@ async function handleRemoveFilterModal(interaction) {
       return;
     }
     logger.error('Error in remove filter modal:', error);
+    if (modalSubmission) {
+      await handleInteractionError(modalSubmission, error, { type: 'modal', handler: 'log_filter_remove' });
+    }
   }
 }
 
@@ -328,8 +336,9 @@ async function showChannelModal(interaction, destination) {
 
   await interaction.showModal(modal);
 
+  let modalSubmission;
   try {
-    const modalSubmission = await interaction.awaitModalSubmit({
+    modalSubmission = await interaction.awaitModalSubmit({
       time: 5 * 60 * 1000,
       filter: (i) => i.user.id === interaction.user.id && i.customId === modalCustomId,
     });
@@ -365,7 +374,7 @@ async function showChannelModal(interaction, destination) {
     if (error.code === 'INTERACTION_TIMEOUT') {
       return;
     }
-    await handleInteractionError(interaction, error, {
+    await handleInteractionError(modalSubmission || interaction, error, {
       type: 'modal',
       customId: interaction.customId,
       handler: 'logging_channel',

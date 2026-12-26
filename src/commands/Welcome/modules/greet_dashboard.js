@@ -20,7 +20,7 @@ import {
 import { InteractionHelper } from '../../../utils/interactionHelper.js';
 import { successEmbed } from '../../../utils/embeds.js';
 import { logger } from '../../../utils/logger.js';
-import { TitanBotError, ErrorTypes, replyUserError } from '../../../utils/errorHandler.js';
+import { TitanBotError, ErrorTypes, handleInteractionError, replyUserError } from '../../../utils/errorHandler.js';
 import { getWelcomeConfig, saveWelcomeConfig } from '../../../utils/database.js';
 import { botHasPermission } from '../../../utils/permissionGuard.js';
 
@@ -320,6 +320,7 @@ export default {
                     await refreshDashboard(interaction, cfg, guildId);
                 } catch (error) {
                     logger.error('Error handling greet dashboard button:', error);
+                    await handleInteractionError(btnInteraction, error, { type: 'button', handler: 'greet_dashboard' });
                 }
             });
 

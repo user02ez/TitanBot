@@ -611,7 +611,7 @@ function logVerificationAction(client, guildId, userId, action, metadata = {}) {
     const moderatorId = metadata.moderatorId || metadata.removedBy || null;
     const source = metadata.source || null;
 
-    void insertVerificationAudit({
+    insertVerificationAudit({
         guildId,
         userId,
         action,
@@ -619,6 +619,8 @@ function logVerificationAction(client, guildId, userId, action, metadata = {}) {
         moderatorId,
         metadata: sanitizedMetadata,
         createdAt: new Date().toISOString()
+    }).catch((error) => {
+        logger.error('Verification audit entry was not saved', { guildId, userId, action, error });
     });
 }
 

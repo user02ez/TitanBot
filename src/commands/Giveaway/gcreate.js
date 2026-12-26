@@ -122,14 +122,14 @@ export default {
         });
 
         initialGiveawayData.messageId = giveawayMessage.id;
-        const saved = await saveGiveaway(
-            interaction.client,
-            interaction.guildId,
-            initialGiveawayData,
-        );
-
-        if (!saved) {
-            logger.warn(`Failed to save giveaway to database: ${giveawayMessage.id}`);
+        try {
+            await saveGiveaway(interaction.client, interaction.guildId, initialGiveawayData);
+        } catch (error) {
+            // An unsaved giveaway can never be joined or ended, so take the post down.
+            await giveawayMessage.delete().catch((deleteError) => {
+                logger.warn(`Could not remove unsaved giveaway message ${giveawayMessage.id}: ${deleteError.message}`);
+            });
+            throw error;
         }
 
         try {

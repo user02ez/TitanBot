@@ -214,7 +214,15 @@ userLimit: userLimit === 0 ? undefined : userLimit,
                     ]
                 });
 
-                await registerTemporaryChannel(client, guild.id, tempChannel.id, member.id, triggerChannel.id);
+                try {
+                    await registerTemporaryChannel(client, guild.id, tempChannel.id, member.id, triggerChannel.id);
+                } catch (error) {
+                    // An unregistered channel would never be cleaned up when it empties.
+                    await tempChannel.delete('Temporary channel could not be saved').catch((deleteError) => {
+                        logger.error(`Could not remove unsaved temporary channel ${tempChannel.id}:`, deleteError);
+                    });
+                    throw error;
+                }
 
                 if (member.voice?.channel?.id === triggerChannel.id) {
                     await member.voice.setChannel(tempChannel);

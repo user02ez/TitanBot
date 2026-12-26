@@ -40,12 +40,8 @@ const feedbackHandler = {
             return;
         }
 
-        let ticketData;
-        try {
-            ticketData = await getTicketData(guildId, channelId);
-        } catch (err) {
-            logger.warn('ticketFeedback: failed to load ticket data', { guildId, channelId, error: err.message });
-        }
+        // A failed read or save goes to the central handler, so the member is told to retry.
+        const ticketData = await getTicketData(guildId, channelId);
 
         if (!ticketData) {
             await InteractionHelper.safeEditReply(interaction, {
@@ -89,15 +85,11 @@ const feedbackHandler = {
         const rating = parseInt(ratingStr, 10);
         const ratingLabel = STAR_LABELS[String(rating)] ?? `${rating} stars`;
 
-        try {
-            ticketData.feedback = {
-                rating,
-                submittedAt: new Date().toISOString(),
-            };
-            await saveTicketData(guildId, channelId, ticketData);
-        } catch (err) {
-            logger.error('ticketFeedback: failed to save feedback', { guildId, channelId, rating, error: err.message });
-        }
+        ticketData.feedback = {
+            rating,
+            submittedAt: new Date().toISOString(),
+        };
+        await saveTicketData(guildId, channelId, ticketData);
 
         try {
             await logTicketFeedback({
