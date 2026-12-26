@@ -8,11 +8,10 @@ ENV NODE_ENV=production
 COPY package*.json ./
 RUN npm ci --omit=dev --ignore-scripts
 
-COPY . .
+COPY --chown=node:node . .
 
-# The app directory stays owned by root so the running bot cannot rewrite its own
-# code. Only the log directory is writable by the unprivileged user.
-RUN mkdir -p logs && chown node:node logs
+# The bot writes logs here, and the backup scripts write dumps.
+RUN mkdir -p logs backups && chown node:node logs backups
 
 USER node
 
