@@ -13,7 +13,7 @@ import { handleTaskError, ErrorCodes } from './utils/errorHandler.js';
 import { initializeMusic } from './services/music/riffySetup.js';
 import { shutdownMusic } from './services/music/playerHandler.js';
 import { createWebApp } from './webApp.js';
-import { getModeratorIds } from './config/staff.js';
+import { getInvalidModeratorIds, getModeratorIds } from './config/staff.js';
 
 // Docker sends SIGKILL ten seconds after SIGTERM.
 const SHUTDOWN_TIMEOUT_MS = 8000;
@@ -85,6 +85,9 @@ class TitanBot extends Client {
         `ONLINE ✅ | ${this.commands.size} commands loaded | ${handlerSummary} | Database: connected`
       );
       
+      if (getInvalidModeratorIds().length > 0) {
+        logger.warn(`MODERATOR_IDS has entries that are not Discord user IDs and are ignored: ${getInvalidModeratorIds().join(', ')}`);
+      }
       if (getModeratorIds().length === 0) {
         logger.warn('MODERATOR_IDS is not set: reports will only mention the server owner.');
       }
