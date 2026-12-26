@@ -69,6 +69,28 @@ services:
     networks:
       - titan-network
 
+  # One backup when it starts and then one a day, kept for 7 days in ./backups.
+  backup:
+    # Must be the same major version as db.
+    image: postgres:15-alpine
+    container_name: titanbot-backup
+    restart: unless-stopped
+    init: true
+    environment:
+      - PGHOST=db
+      - PGUSER=${POSTGRES_USER:-titanbot}
+      - PGPASSWORD=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      - PGDATABASE=${POSTGRES_DB:-titanbot}
+    volumes:
+      - ./backups:/backups
+      - ./scripts/backup-loop.sh:/backup-loop.sh:ro
+    command: ["sh", "/backup-loop.sh"]
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - titan-network
+
 networks:
   titan-network:
     driver: bridge

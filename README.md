@@ -113,6 +113,14 @@ TitanBot is fully containerized for easy deployment.
 
 The bot needs PostgreSQL. If it cannot connect at startup it exits with an error, and Compose restarts it until the database is back. If the database goes away while the bot is running, commands report the failure instead of losing data, and work again once it returns. The bot checks the database every minute. After three failed checks in a row it exits with an error so that Compose starts it again.
 
+The `backup` service saves the database to `./backups` when it starts and once a day, and keeps 7 days. `docker logs titanbot-backup` shows whether the last one worked. The files are on the same machine as the database, so copy them somewhere else too. To restore one into the running database, stop the bot and run:
+
+```bash
+docker compose stop bot
+docker compose exec backup sh -c 'pg_restore --clean --if-exists --no-owner --no-privileges --dbname="$PGDATABASE" /backups/<file>.dump'
+docker compose start bot
+```
+
 This starts the bot and PostgreSQL. The compose file sets `POSTGRES_SSL=false` and `AUTO_MIGRATE=true` for the bundled database. Music stays off until you configure a Lavalink server (see below).
 
 ### Automod
@@ -246,7 +254,8 @@ Notes:
 
 > **Note on database migrations:** Schema tables and legacy key migrations run
 > **automatically on startup**, so` managed hosts like **Railway** need no manual
-> migration step — just deploy/restart. Take a backup first: the bot before an upgrade
+> migration step — just deploy/restart. Take a backup first (`docker compose restart backup` makes one
+> now, see `docker logs titanbot-backup`): the bot before an upgrade
 > cannot use an upgraded database. To disable auto-migration set `AUTO_MIGRATE=false` and
 > run `npm run migrate` before each start of a new version; the bot refuses to start
 > until you do. You can still run a manual key migration locally with
