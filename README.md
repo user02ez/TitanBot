@@ -155,7 +155,7 @@ docker pull ghcr.io/codebymitch/titanbot:main
 ## Manual Installation Steps
 
 ### Prerequisites
-- Node.js 20.10.0 or higher
+- Node.js 24.21.0 (pinned in `.nvmrc`)
 - PostgreSQL server (recommended) or memory storage fallback
 - Discord bot application with proper intents
 
