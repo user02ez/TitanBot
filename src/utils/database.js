@@ -70,6 +70,7 @@ import {
     getApplicationKey,
     getJoinToCreateConfigKey,
     getWelcomeConfigKey,
+    getGuildBirthdaysKey,
 } from './database/keys.js';
 
 export async function insertVerificationAudit(record) {
@@ -154,6 +155,35 @@ export async function markGiveawayEnded(guildId, messageId, endedData) {
             { guildId, messageId },
         );
     }
+}
+
+// Used only by the birthday module, which is excluded from loading.
+export async function getGuildBirthdays(client, guildId) {
+    return unwrapReplitData(await client.db.get(getGuildBirthdaysKey(guildId), {})) || {};
+}
+
+export async function setBirthday(client, guildId, userId, month, day) {
+    const birthdays = await getGuildBirthdays(client, guildId);
+    birthdays[userId] = { month, day };
+    await client.db.set(getGuildBirthdaysKey(guildId), birthdays);
+    return true;
+}
+
+export async function deleteBirthday(client, guildId, userId) {
+    const birthdays = await getGuildBirthdays(client, guildId);
+    if (birthdays[userId]) {
+        delete birthdays[userId];
+        await client.db.set(getGuildBirthdaysKey(guildId), birthdays);
+    }
+    return true;
+}
+
+export function getMonthName(monthNum) {
+    const months = [
+        'January', 'February', 'March', 'April', 'May', 'June',
+        'July', 'August', 'September', 'October', 'November', 'December',
+    ];
+    return months[monthNum - 1] ?? 'Invalid Month';
 }
 
 function normalizeWelcomeConfig(raw = {}) {

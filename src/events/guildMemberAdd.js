@@ -6,6 +6,7 @@ import { formatWelcomeMessage } from '../utils/welcome.js';
 import { logEvent, EVENT_TYPES } from '../services/loggingService.js';
 import { logger } from '../utils/logger.js';
 import { watchJoin } from '../services/raidWatchService.js';
+import { markMemberReturned } from '../services/leveling/leveling.js';
 import { grantRoleIfSafe } from '../utils/roleSafety.js';
 
 export default {
@@ -17,6 +18,7 @@ export default {
         const { guild, user } = member;
 
         await watchJoin(member);
+        await markMemberReturned(guild.id, user.id).catch((error) => logger.error('Error clearing the leave date:', error));
 
         const config = await getGuildConfig(member.client, guild.id);
         

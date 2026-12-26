@@ -10,6 +10,7 @@ import {
     loadCommands,
     registerCommands,
 } from '../../src/handlers/loaders/commandLoader.js';
+import loadInteractions from '../../src/handlers/loaders/interactions.js';
 import { commandAliases } from '../../src/config/commands/commandAliases.js';
 import { setupScheduledJobs } from '../../src/scheduledJobs.js';
 
@@ -37,7 +38,8 @@ test('exactly 78 commands load, leaving 22 free global slots', () => {
 });
 
 test('startup stops when more commands load than expected', () => {
-    assert.throws(() => assertCommandCount({ commands: { size: 79 } }), /expected at most 78/);
+    const extra = new Map(client.commands).set('extra', { data: { name: 'extra', toJSON: () => ({ name: 'extra' }) } });
+    assert.throws(() => assertCommandCount({ commands: extra }), /expected at most 78/);
 });
 
 test('no economy, birthday or server counter command is sent to Discord', async () => {
@@ -47,6 +49,7 @@ test('no economy, birthday or server counter command is sent to Discord', async 
         { clientId: '1' },
     );
 
+    assert.ok(registered.length <= 78);
     assert.equal(registered.length, 78);
     assert.deepEqual(registered.filter((name) => REMOVED_COMMANDS.includes(name)), []);
 });
@@ -67,7 +70,14 @@ test('only the giveaway check and the report retry are scheduled', () => {
     assert.deepEqual(names, ['giveaway_check', 'report_retry']);
 });
 
-test('cron jobs are only created in scheduledJobs.js, and no removed module is left', async () => {
+// Everything that belongs to a cut module. These files stay on disk but nothing may use them.
+const CUT_FILES = [
+    /^commands\/(Birthday|Economy|ServerStats)\//, /^config\/shop\//,
+    /^services\/(birthday|economy|serverstats)Service\.js$/, /^utils\/economy\.js$/,
+    /^handlers\/counterButtons\.js$/, /^interactions\/buttons\/counter\//,
+];
+
+test('cron jobs are only created in scheduledJobs.js, and no running code uses a cut module', async () => {
     const entries = await readdir(srcDir, { recursive: true, withFileTypes: true });
     const files = entries.filter((e) => e.isFile() && e.name.endsWith('.js')).map((e) => path.join(e.parentPath, e.name));
 
@@ -77,9 +87,18 @@ test('cron jobs are only created in scheduledJobs.js, and no removed module is l
         const source = await readFile(file, 'utf8');
         const name = path.relative(srcDir, file).replaceAll('\\', '/');
         if (/cron\.schedule\(/.test(source) && name !== 'utils/errorHandler.js') schedulers.push(name);
-        if (/checkBirthdays|updateCounter\(|getServerCounters\(|economyService/.test(source)) leftovers.push(name);
+        if (CUT_FILES.some((pattern) => pattern.test(name))) continue;
+        if (/checkBirthdays|updateCounter\(|saveServerCounters\(|getServerCounters\(|deleteUserLevelData|(birthday|economy|serverstats)Service|utils\/economy\.js|\/shop\/index\.js|counterButtons/.test(source)) leftovers.push(name);
+        if (/(getGuildBirthdays|deleteBirthday)\(/.test(source) && name !== 'utils/database.js') leftovers.push(name);
     }
 
     assert.deepEqual(schedulers, ['scheduledJobs.js']);
     assert.deepEqual(leftovers, []);
+});
+
+test('the buttons of cut modules are not loaded', async () => {
+    const buttons = { buttons: new Map(), selectMenus: new Map(), modals: new Map() };
+    await loadInteractions(buttons);
+    assert.ok(buttons.buttons.size > 0);
+    assert.deepEqual([...buttons.buttons.keys()].filter((name) => name.includes('counter')), []);
 });

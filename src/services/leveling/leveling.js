@@ -1,5 +1,7 @@
 // leveling.js
 
+import { pgConfig } from '../../config/database/postgres.js';
+import { db } from '../../utils/database/wrapper.js';
 import { EmbedBuilder } from 'discord.js';
 import { logger } from '../../utils/logger.js';
 import { getGuildConfig, setGuildConfig } from '../config/guildConfig.js';
@@ -427,21 +429,17 @@ export async function setUserLevel(client, guildId, userId, level) {
   }
 }
 
-export async function deleteUserLevelData(client, guildId, userId) {
-  try {
-    if (!guildId || !userId) {
-      throw new TitanBotError(
-        'Guild ID and User ID are required',
-        ErrorTypes.VALIDATION
-      );
-    }
+/** Keep a departed member's XP, but record when they left so it can be purged later. */
+export async function markMemberLeft(guildId, userId) {
+  await db.query(
+    `UPDATE ${pgConfig.tables.user_levels} SET left_at = CURRENT_TIMESTAMP WHERE guild_id = $1 AND user_id = $2`,
+    [guildId, userId],
+  );
+}
 
-    const key = getUserLevelKey(guildId, userId);
-    await client.db.delete(key);
-    
-    logger.debug(`Deleted level data for user ${userId} in guild ${guildId}`);
-  } catch (error) {
-    logger.error(`Error deleting level data for user ${userId}:`, error);
-    throw error;
-  }
+export async function markMemberReturned(guildId, userId) {
+  await db.query(
+    `UPDATE ${pgConfig.tables.user_levels} SET left_at = NULL WHERE guild_id = $1 AND user_id = $2 AND left_at IS NOT NULL`,
+    [guildId, userId],
+  );
 }

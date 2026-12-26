@@ -9,6 +9,11 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const MAX_COMMANDS = 100;
 const COMMAND_COUNT_WARN_THRESHOLD = 90;
+// Cut from this server but kept on disk. To bring one back, remove it here and from
+// EXCLUDED_BUTTON_DIRS in interactions.js, raise EXPECTED_COMMAND_COUNT, turn on its
+// feature in config/bot.js and restore its aliases, cron job and events. Its code still
+// uses the old error handling, so check that every failed save is reported first.
+export const EXCLUDED_COMMAND_DIRS = new Set(['Birthday', 'Economy', 'ServerStats']);
 // Raise this on purpose when adding a top-level command. Discord allows 100.
 export const EXPECTED_COMMAND_COUNT = 78;
 
@@ -41,7 +46,7 @@ async function getAllFiles(directory, fileList = []) {
         const filePath = path.join(directory, file.name);
         
         if (file.isDirectory()) {
-            if (file.name === 'modules') {
+            if (file.name === 'modules' || EXCLUDED_COMMAND_DIRS.has(file.name)) {
                 continue;
             }
             await getAllFiles(filePath, fileList);
@@ -122,9 +127,12 @@ export async function loadCommands(client) {
     return client.commands;
 }
 
-/** Stops startup if commands were added without raising the expected count. */
+/**
+ * Stops startup if commands were added without raising the expected count.
+ * Counts the payloads that would be registered with Discord, not the files.
+ */
 export function assertCommandCount(client) {
-    const count = client.commands.size;
+    const count = collectCommandPayloads(client).commands.length;
     startupLog(`Commands loaded: ${count} (expected ${EXPECTED_COMMAND_COUNT})`);
 
     if (count > EXPECTED_COMMAND_COUNT) {

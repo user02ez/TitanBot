@@ -117,6 +117,9 @@ export const tableStatements = [
         FOREIGN KEY (user_id) REFERENCES ${t.users}(id) ON DELETE CASCADE
     )`,
 
+    // Set while the member is not in the server. XP is kept so it can be purged later.
+    `ALTER TABLE ${t.user_levels} ADD COLUMN IF NOT EXISTS left_at TIMESTAMP`,
+
     `CREATE TABLE IF NOT EXISTS ${t.economy} (
         guild_id VARCHAR(20),
         user_id VARCHAR(20),

@@ -888,7 +888,7 @@ class PostgreSQLDatabase {
                     `INSERT INTO ${pgConfig.tables.user_levels} (guild_id, user_id, xp, level, total_xp, last_message, rank, updated_at) 
                      VALUES ($1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP) 
                      ON CONFLICT (guild_id, user_id) DO UPDATE SET 
-                     xp = $3, level = $4, total_xp = $5, last_message = $6, rank = $7, updated_at = CURRENT_TIMESTAMP`,
+                     xp = $3, level = $4, total_xp = $5, last_message = $6, rank = $7, left_at = NULL, updated_at = CURRENT_TIMESTAMP`,
                     [parsedKey.guildId, parsedKey.userId, value.xp || 0, value.level || 0, value.totalXp || 0, normalizedLastMessage, value.rank || 0]
                 );
                 return true;
