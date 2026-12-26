@@ -10,6 +10,19 @@ const table = pgConfig.tables.reports;
 const ALERT_OWNER_AFTER_ATTEMPTS = 3;
 const RETRY_BATCH_SIZE = 25;
 
+// Deliveries running right now, by report ID. One bot process serves the server,
+// so this is enough to stop a double post without holding a database lock while
+// waiting for Discord.
+const inFlight = new Map();
+// Posted, but the database could not record it. The next try only records it.
+const postedNotRecorded = new Map();
+
+// Once an hour after the first try, in case the owner's direct messages are closed.
+function shouldAlertOwner(report) {
+    const extraAttempts = report.attempts - ALERT_OWNER_AFTER_ATTEMPTS;
+    return !report.owner_alerted_at && extraAttempts >= 0 && extraAttempts % 60 === 0;
+}
+
 /** Save the report before anything is sent, so it cannot be lost. Throws if it was not saved. */
 export async function createReport({ guildId, reporterId, targetId, channelId, reason }) {
     const { rows } = await db.query(
@@ -96,55 +109,62 @@ async function alertOwner(guild, report, problem) {
     }
 }
 
-/**
- * Try once to post a queued report. Returns true only when the staff channel
- * returned a message and the report is saved as delivered.
- */
-export async function deliverReport(client, reportId) {
-    // The lock stops the command and the retry job from posting the same report twice.
-    const attempt = await db.transaction(async () => {
-        const { rows: [report] } = await db.query(`SELECT * FROM ${table} WHERE id = $1`, [reportId]);
-        if (!report || report.status === 'delivered') {
-            return { delivered: Boolean(report) };
-        }
+async function attemptDelivery(client, reportId) {
+    const { rows: [report] } = await db.query(`SELECT * FROM ${table} WHERE id = $1`, [reportId]);
+    if (!report || report.status === 'delivered') {
+        return Boolean(report);
+    }
 
-        const guild = client.guilds.cache.get(report.guild_id);
-        const config = guild && await getGuildConfig(client, report.guild_id);
+    const guild = client.guilds.cache.get(report.guild_id);
+    const config = guild && await getGuildConfig(client, report.guild_id);
+
+    let post = postedNotRecorded.get(reportId);
+    if (!post) {
         const { message, channel, problem } = guild
             ? await postToStaffQueue(guild, config, report)
             : { problem: 'the server is not available' };
 
-        report.attempts += 1;
         if (problem) {
-            await db.query(
-                `UPDATE ${table} SET attempts = $2, last_error = $3 WHERE id = $1`,
-                [report.id, report.attempts, problem],
+            const { rows: [updated] } = await db.query(
+                `UPDATE ${table} SET attempts = attempts + 1, last_error = $2 WHERE id = $1 RETURNING *`,
+                [reportId, problem],
             );
-            return { delivered: false, guild, report, problem };
+            logger.warn(`Report ${reportId} is still queued: ${problem}`);
+            if (guild && shouldAlertOwner(updated)) {
+                await alertOwner(guild, updated, problem);
+            }
+            return false;
         }
 
-        await db.query(
-            `UPDATE ${table}
-             SET status = 'delivered', delivered_at = CURRENT_TIMESTAMP, attempts = $2, last_error = NULL,
-                 delivered_channel_id = $3, message_id = $4
-             WHERE id = $1`,
-            [report.id, report.attempts, channel.id, message.id],
-        );
-        return { delivered: true, guild, config, report, channel };
-    }, { lockKey: `report:${reportId}` });
-
-    if (attempt.channel) {
-        await copyToModLog(attempt.guild, attempt.config, attempt.report, attempt.channel.id);
+        post = { channelId: channel.id, messageId: message.id };
+        postedNotRecorded.set(reportId, post);
     }
 
-    if (attempt.problem) {
-        logger.warn(`Report ${reportId} is still queued: ${attempt.problem}`);
-        if (attempt.guild && attempt.report.attempts >= ALERT_OWNER_AFTER_ATTEMPTS && !attempt.report.owner_alerted_at) {
-            await alertOwner(attempt.guild, attempt.report, attempt.problem);
-        }
-    }
+    await db.query(
+        `UPDATE ${table}
+         SET status = 'delivered', delivered_at = CURRENT_TIMESTAMP, attempts = attempts + 1, last_error = NULL,
+             delivered_channel_id = $2, message_id = $3
+         WHERE id = $1 AND status = 'queued'`,
+        [reportId, post.channelId, post.messageId],
+    );
+    postedNotRecorded.delete(reportId);
 
-    return attempt.delivered;
+    if (guild) {
+        await copyToModLog(guild, config, report, post.channelId);
+    }
+    return true;
+}
+
+/**
+ * Try once to post a queued report. Returns true only when the staff channel
+ * returned a message and the report is saved as delivered. If the command and the
+ * retry job ask for the same report at once, they share one attempt.
+ */
+export function deliverReport(client, reportId) {
+    if (!inFlight.has(reportId)) {
+        inFlight.set(reportId, attemptDelivery(client, reportId).finally(() => inFlight.delete(reportId)));
+    }
+    return inFlight.get(reportId);
 }
 
 /** Runs every minute. One stuck report does not hold up the others. */

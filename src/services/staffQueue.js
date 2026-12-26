@@ -7,6 +7,9 @@ const REQUIRED_PERMISSIONS = [
     ['Embed Links', PermissionFlagsBits.EmbedLinks],
 ];
 
+// The same two types /logging lets you choose.
+const POSTABLE_TYPES = [ChannelType.GuildText, ChannelType.GuildAnnouncement];
+
 /** Find a channel the bot can post staff messages in, or say why it cannot. */
 export async function findPostableChannel(guild, channelId, label) {
     if (!channelId) {
@@ -15,7 +18,7 @@ export async function findPostableChannel(guild, channelId, label) {
 
     const channel = guild.channels.cache.get(channelId)
         ?? await guild.channels.fetch(channelId).catch(() => null);
-    if (!channel || channel.type !== ChannelType.GuildText) {
+    if (!channel || !POSTABLE_TYPES.includes(channel.type)) {
         return { problem: `the ${label} channel no longer exists or is not a text channel` };
     }
 

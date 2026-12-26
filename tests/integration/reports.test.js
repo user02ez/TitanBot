@@ -1,6 +1,6 @@
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PermissionFlagsBits } from 'discord.js';
+import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import reportCommand from '../../src/commands/Utility/modules/report.js';
 import { createReport, deliverReport, retryQueuedReports } from '../../src/services/reportService.js';
 import { setLogChannel, setLoggingEnabled } from '../../src/services/loggingService.js';
@@ -138,6 +138,53 @@ test('delivering the same report twice at the same time posts it once', async ()
     const id = await createReport({ guildId: GUILD, reporterId: REPORTER.id, targetId: TARGET.id, channelId: FILED_IN, reason: 'x' });
     assert.deepEqual(await Promise.all([deliverReport(client, id), deliverReport(client, id)]), [true, true]);
     assert.equal(staffQueue.sent.length, 1);
+});
+
+test('a post that could not be recorded is recorded later, not posted again', async () => {
+    const id = await createReport({ guildId: GUILD, reporterId: REPORTER.id, targetId: TARGET.id, channelId: FILED_IN, reason: 'x' });
+    // The database goes away between the Discord post and the update that records it.
+    const workingPool = pgDb.pool;
+    const send = staffQueue.send.bind(staffQueue);
+    staffQueue.send = async (options) => {
+        const message = await send(options);
+        pgDb.pool = { query: async () => { throw new Error('connection lost'); } };
+        return message;
+    };
+    await assert.rejects(deliverReport(client, id), isDatabaseError);
+    pgDb.pool = workingPool;
+    assert.equal((await reloaded(id)).status, 'queued');
+
+    assert.equal(await deliverReport(client, id), true);
+    assert.equal(staffQueue.sent.length, 1);
+    assert.equal((await reloaded(id)).status, 'delivered');
+});
+
+test('a slow Discord does not hold a database connection', async () => {
+    const id = await createReport({ guildId: GUILD, reporterId: REPORTER.id, targetId: TARGET.id, channelId: FILED_IN, reason: 'x' });
+    const send = staffQueue.send.bind(staffQueue);
+    let busy;
+    staffQueue.send = async (options) => {
+        busy = pgDb.pool.totalCount - pgDb.pool.idleCount;
+        return send(options);
+    };
+    await deliverReport(client, id);
+    assert.equal(busy, 0);
+});
+
+test('an owner with closed direct messages is tried again hourly, not every minute', async () => {
+    guild.channels.cache.delete(STAFF_QUEUE);
+    let tries = 0;
+    guild.fetchOwner = async () => ({ send: async () => { tries += 1; throw new Error('Cannot send messages to this user'); } });
+    await fileReport();
+    for (let i = 0; i < 61; i += 1) await retryQueuedReports(client);
+    assert.equal(tries, 1);
+    await retryQueuedReports(client);
+    assert.equal(tries, 2);
+});
+
+test('an announcement channel can be the staff queue', async () => {
+    staffQueue.type = ChannelType.GuildAnnouncement;
+    assert.equal((await fileReport()).report.status, 'delivered');
 });
 
 test('a report that cannot be saved is refused, not confirmed', async () => {
