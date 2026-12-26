@@ -137,7 +137,7 @@ export class ModerationService {
     user,
     moderator,
     reason = 'No reason provided',
-    deleteDays = 0
+    deleteMessageSeconds = 0
   }) {
     try {
       if (!guild || !user || !moderator) {
@@ -174,7 +174,7 @@ export class ModerationService {
         }
       }
 
-      await guild.members.ban(user.id, { reason });
+      await guild.members.ban(user.id, { reason, deleteMessageSeconds });
 
       const caseId = await logModerationAction({
         client: guild.client,
@@ -188,7 +188,7 @@ export class ModerationService {
             userId: user.id,
             moderatorId: moderator.id,
             permanent: true,
-            deleteDays
+            deleteMessageSeconds
           }
         }
       });
