@@ -7,11 +7,13 @@ on:
 
 jobs:
   restore-drill:
-    runs-on: ubuntu-latest
+    # This release installs PostgreSQL client 16. Client 17 and later write a setting
+    # into backups that a PostgreSQL 15 server refuses.
+    runs-on: ubuntu-24.04
 
     services:
       postgres:
-        image: postgres:16
+        image: postgres:15
         env:
           POSTGRES_USER: titanbot
           POSTGRES_PASSWORD: titanbot
