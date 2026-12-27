@@ -6,6 +6,7 @@
 export const getGuildConfigKey = (guildId) => `guild:${guildId}:config`;
 export const getGuildBirthdaysKey = (guildId) => `guild:${guildId}:birthdays`;
 export const getBirthdayLeftBackupKey = (guildId) => `guild:${guildId}:birthdays:left`;
+export const getGuildGiveawaysKey = (guildId) => `guild:${guildId}:giveaways`;
 export const getBirthdayTrackingKey = (guildId) => `guild:${guildId}:birthdays:tracking`;
 
 export function getTicketKey(guildId, channelId) {

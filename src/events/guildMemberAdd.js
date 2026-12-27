@@ -4,9 +4,10 @@ import { getGuildConfig } from '../services/config/guildConfig.js';
 import { getWelcomeConfig } from '../utils/database.js';
 import { formatWelcomeMessage } from '../utils/welcome.js';
 import { logEvent, EVENT_TYPES } from '../services/loggingService.js';
-import { getServerCounters, updateCounter } from '../services/serverstatsService.js';
-import { setBirthday as dbSetBirthday } from '../utils/database.js';
 import { logger } from '../utils/logger.js';
+import { watchJoin } from '../services/raidWatchService.js';
+import { markMemberReturned } from '../services/leveling/leveling.js';
+import { grantRoleIfSafe } from '../utils/roleSafety.js';
 
 export default {
   name: Events.GuildMemberAdd,
@@ -15,7 +16,10 @@ export default {
   async execute(member) {
     try {
         const { guild, user } = member;
-        
+
+        await watchJoin(member);
+        await markMemberReturned(guild.id, user.id).catch((error) => logger.error('Error clearing the leave date:', error));
+
         const config = await getGuildConfig(member.client, guild.id);
         
         const welcomeConfig = await getWelcomeConfig(member.client, guild.id);
@@ -27,7 +31,7 @@ export default {
             const me = guild.members.me;
             const permissions = channel?.isTextBased?.() && me ? channel.permissionsFor(me) : null;
             // Skip only the welcome message if permissions are missing; the rest of the
-            // join pipeline (auto-role, verification, logging, counters) must still run.
+            // join pipeline (auto-role, verification, logging) must still run.
             if (permissions?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages])) {
                 const formatData = { user, guild, member };
                 const welcomeMessage = formatWelcomeMessage(
@@ -125,32 +129,6 @@ export default {
         } catch (error) {
             logger.debug('Error logging member join:', error);
         }
-
-        try {
-            const counters = await getServerCounters(member.client, guild.id);
-            for (const counter of counters) {
-                if (counter && counter.type && counter.channelId && counter.enabled !== false) {
-                    await updateCounter(member.client, guild, counter);
-                }
-            }
-        } catch (error) {
-            logger.debug('Error updating counters on member join:', error);
-        }
-
-        try {
-            const backupKey = `guild:${guild.id}:birthdays:left`;
-            const backup = (await member.client.db.get(backupKey)) || {};
-            if (backup[user.id]) {
-                const { month, day } = backup[user.id];
-                await dbSetBirthday(member.client, guild.id, user.id, month, day);
-                delete backup[user.id];
-                await member.client.db.set(backupKey, backup);
-                logger.debug(`Birthday restored for user ${user.id} in guild ${guild.id}`);
-            }
-        } catch (error) {
-            logger.debug('Error restoring birthday on member join:', error);
-        }
-        
     } catch (error) {
         logger.error('Error in guildMemberAdd event:', error);
     }
@@ -191,7 +169,7 @@ async function handleVerification(member, guild, verificationConfig, client) {
 
 async function assignRoleSafely(member, role) {
     try {
-        await member.roles.add(role);
+        await grantRoleIfSafe(member, role, 'Auto-role on join');
     } catch (error) {
         logger.warn(`Failed to assign role ${role.id} to member ${member.id}:`, error);
     }

@@ -22,6 +22,7 @@ import { InteractionHelper } from '../../../utils/interactionHelper.js';
 import { successEmbed } from '../../../utils/embeds.js';
 import { logger } from '../../../utils/logger.js';
 import { TitanBotError, ErrorTypes, replyUserError } from '../../../utils/errorHandler.js';
+import { getRoleGrantProblem } from '../../../utils/roleSafety.js';
 import { safeDeferInteraction } from '../../../utils/interactionValidator.js';
 import {
     getApplicationSettings,
@@ -943,6 +944,12 @@ async function handleRoleAdd(selectInteraction, rootInteraction, settings, roles
 
         if (roles.some(r => r.roleId === roleId)) {
             await replyUserError(modalSubmission, { type: ErrorTypes.UNKNOWN, message: `${role ?? roleId} is already an application role.` });
+            return;
+        }
+
+        const problem = getRoleGrantProblem(role);
+        if (problem) {
+            await replyUserError(modalSubmission, { type: ErrorTypes.VALIDATION, message: problem });
             return;
         }
 

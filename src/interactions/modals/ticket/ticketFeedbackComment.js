@@ -48,12 +48,8 @@ export default {
             return;
         }
 
-        let ticketData;
-        try {
-            ticketData = await getTicketData(guildId, channelId);
-        } catch (err) {
-            logger.warn('ticketFeedbackComment: failed to load ticket data', { guildId, channelId, error: err.message });
-        }
+        // A failed read or save goes to the central handler, so the member is told to retry.
+        const ticketData = await getTicketData(guildId, channelId);
 
         if (!ticketData) {
             await InteractionHelper.safeEditReply(interaction, {
@@ -83,11 +79,7 @@ export default {
             commentSubmittedAt: new Date().toISOString(),
         };
 
-        try {
-            await saveTicketData(guildId, channelId, ticketData);
-        } catch (err) {
-            logger.error('ticketFeedbackComment: failed to save feedback', { guildId, channelId, error: err.message });
-        }
+        await saveTicketData(guildId, channelId, ticketData);
 
         try {
             await logTicketFeedback({

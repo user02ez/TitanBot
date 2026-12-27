@@ -16,6 +16,8 @@ const configuredTables = {
     invite_tracking: 'invite_tracking',
     application_roles: 'application_roles',
     verification_audit: 'verification_audit',
+    reports: 'reports',
+    audit_log: 'audit_log',
     temp_data: 'temp_data',
     cache_data: 'cache_data',
 };
@@ -35,6 +37,8 @@ const allowedTableIdentifiers = new Set([
     'invite_tracking',
     'application_roles',
     'verification_audit',
+    'reports',
+    'audit_log',
     'temp_data',
     'cache_data',
 ]);
@@ -82,6 +86,7 @@ export function resolvePostgresPoolConfig() {
         idleTimeoutMillis: parseInt(process.env.POSTGRES_IDLE_TIMEOUT) || 30000,
         connectionTimeoutMillis: parseInt(process.env.POSTGRES_CONNECTION_TIMEOUT) || 10000,
         application_name: 'titanbot',
+        options: '-c TimeZone=UTC',
         statement_timeout: process.env.NODE_ENV === 'production' ? 30000 : 0,
         keepalives: 1,
         keepalives_idle: 30,
@@ -162,8 +167,6 @@ export const pgConfig = {
         metrics: true,
         
         debug: process.env.NODE_ENV === 'development',
-        
-        autoCreateTables: true,
         
         autoMigrate: process.env.AUTO_MIGRATE !== 'false',
     },

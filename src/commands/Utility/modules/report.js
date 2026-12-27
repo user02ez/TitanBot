@@ -1,9 +1,6 @@
 import { createEmbed } from '../../../utils/embeds.js';
-import { getGuildConfig } from '../../../services/config/guildConfig.js';
-import { logEvent, EVENT_TYPES, resolveLogChannel } from '../../../services/loggingService.js';
-import { formatLogLine, resolveUserAuthor } from '../../../utils/logging/logEmbeds.js';
+import { createReport, deliverReport } from '../../../services/reportService.js';
 import { InteractionHelper } from '../../../utils/interactionHelper.js';
-import { replyUserError, ErrorTypes } from '../../../utils/errorHandler.js';
 import { logger } from '../../../utils/logger.js';
 
 export default {
@@ -15,50 +12,33 @@ export default {
         }
 
         const targetUser = interaction.options.getUser('user');
-        const reason = interaction.options.getString('reason');
-        const guildId = interaction.guildId;
+        const reportId = await createReport({
+            guildId: interaction.guildId,
+            reporterId: interaction.user.id,
+            targetId: targetUser.id,
+            channelId: interaction.channelId,
+            reason: interaction.options.getString('reason'),
+        });
 
-        const guildConfig = await getGuildConfig(client, guildId);
-        const reportChannelId = resolveLogChannel(guildConfig, 'reports');
-
-        if (!reportChannelId) {
-            return await replyUserError(interaction, { type: ErrorTypes.UNKNOWN, message: 'The report channel has not been set up. Ask a moderator to use `/logging dashboard` or `/logging channel`.' });
+        let delivered = false;
+        try {
+            delivered = await deliverReport(client, reportId);
+        } catch (error) {
+            // The report is already saved, so the retry job will pick it up.
+            logger.error(`First delivery of report ${reportId} failed:`, error);
         }
 
-        const ownerMention = interaction.guild.ownerId
-            ? `<@${interaction.guild.ownerId}> New report!`
-            : 'New report!';
-
-        await logEvent({
-            client,
-            guildId,
-            eventType: EVENT_TYPES.REPORT_FILE,
-            content: ownerMention,
-            data: {
-                title: 'User Report',
-                lines: [
-                    formatLogLine('Reported User', `${targetUser.tag} (\`${targetUser.id}\`)`),
-                    formatLogLine('Reported By', `${interaction.user.tag} (\`${interaction.user.id}\`)`),
-                    formatLogLine('Channel', interaction.channel.toString()),
-                ],
-                blockFields: [{ name: 'Reason', value: reason }],
-                author: await resolveUserAuthor(client, targetUser.id),
-                thumbnail: targetUser.displayAvatarURL(),
-            },
-        });
-
         await InteractionHelper.safeEditReply(interaction, {
-            embeds: [createEmbed({
-                title: 'Report Submitted',
-                description: `Your report against **${targetUser.tag}** has been successfully filed and sent to the moderation team. Thank you!`,
-            })],
-        });
-
-        logger.info('Report submitted', {
-            userId: interaction.user.id,
-            reportedUserId: targetUser.id,
-            guildId,
-            reasonLength: reason.length,
+            embeds: [createEmbed(delivered
+                ? {
+                    title: 'Report Delivered',
+                    description: `Your report #${reportId} against **${targetUser.tag}** was delivered to the staff team. Thank you!`,
+                }
+                : {
+                    title: 'Report Queued, Delivery Pending',
+                    description: `Your report #${reportId} against **${targetUser.tag}** is saved, but staff have not received it yet. `
+                        + 'I will keep trying every minute, so you do not need to send it again. If this is urgent, message a staff member directly.',
+                })],
         });
     },
 };

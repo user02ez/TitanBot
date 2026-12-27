@@ -4,6 +4,7 @@ import { logger } from '../../utils/logger.js';
 import { getLevelingConfig, getXpForLevel, getUserLevelData, saveUserLevelData } from './leveling.js';
 import { logEvent, EVENT_TYPES } from '../loggingService.js';
 import { formatLogLine } from '../../utils/logging/logEmbeds.js';
+import { grantRoleIfSafe } from '../../utils/roleSafety.js';
 import { Mutex } from '../../utils/mutex.js';
 import { wrapServiceBoundary } from '../../utils/errorHandler.js';
 
@@ -41,9 +42,15 @@ export const addXp = wrapServiceBoundary(async function addXp(client, guild, mem
       xpNeededForNextLevel = getXpForLevel(levelData.level);
 
       logger.info(`🎉 ${member.user.tag} leveled up to level ${levelData.level} in ${guild.name}`);
+    }
 
-      if (config.roleRewards && config.roleRewards[levelData.level]) {
-        await awardRoleReward(guild, member, config.roleRewards[levelData.level], levelData.level);
+    // Save before rewarding or announcing. If the save fails, neither happens and the
+    // member levels up normally on a later message.
+    await saveUserLevelData(client, guild.id, member.user.id, levelData);
+
+    for (let level = initialLevel + 1; level <= levelData.level; level += 1) {
+      if (config.roleRewards?.[level]) {
+        await awardRoleReward(guild, member, config.roleRewards[level], level);
       }
     }
 
@@ -73,8 +80,6 @@ export const addXp = wrapServiceBoundary(async function addXp(client, guild, mem
       }
     }
 
-    await saveUserLevelData(client, guild.id, member.user.id, levelData);
-
     return {
       level: levelData.level,
       xp: levelData.xp,
@@ -102,8 +107,9 @@ async function awardRoleReward(guild, member, roleId, level) {
       return;
     }
 
-    await member.roles.add(role, `Level ${level} reward`);
-    logger.info(`✅ Awarded role ${role.name} to ${member.user.tag} for reaching level ${level}`);
+    if (await grantRoleIfSafe(member, role, `Level ${level} reward`)) {
+      logger.info(`✅ Awarded role ${role.name} to ${member.user.tag} for reaching level ${level}`);
+    }
   } catch (error) {
     logger.error(`Failed to award role reward to ${member.user.id}:`, error);
   }

@@ -331,7 +331,7 @@ export async function checkGiveaways(client) {
       return;
     }
 
-    const endedGiveaways = await getEndedGiveaways(client);
+    const endedGiveaways = await getEndedGiveaways();
     
     if (endedGiveaways.length === 0) {
       return;
@@ -341,7 +341,7 @@ export async function checkGiveaways(client) {
 
     for (const giveawayRecord of endedGiveaways) {
       try {
-        const { id: giveawayId, guild_id: guildId, message_id: messageId, data: giveawayData } = giveawayRecord;
+        const { guild_id: guildId, message_id: messageId, data: giveawayData } = giveawayRecord;
         const giveaway = typeof giveawayData === 'string' ? JSON.parse(giveawayData) : giveawayData;
 
         const guild = client.guilds.cache.get(guildId);
@@ -371,26 +371,27 @@ export async function checkGiveaways(client) {
 
         const endedEmbed = createGiveawayEmbed(giveaway, 'ended', winners);
 
-        await message.edit({
-          embeds: [endedEmbed],
-          components: [createGiveawayButtons(true)]
-        });
-
         giveaway.ended = true;
         giveaway.isEnded = true;
         giveaway.winnerIds = winners;
         giveaway.endedAt = new Date().toISOString();
 
-        const markedSuccess = await markGiveawayEnded(client, giveawayId, giveaway);
-        if (!markedSuccess) {
-          logger.warn(`Failed to mark giveaway ${messageId} as ended in database`);
-        }
+        // Save the result before announcing it. If this fails nothing is announced, and
+        // the next run retries instead of drawing a second set of winners.
+        await markGiveawayEnded(guildId, messageId, giveaway);
+
+        await message.edit({
+          embeds: [endedEmbed],
+          components: [createGiveawayButtons(true)]
+        }).catch((error) => {
+          logger.error(`Could not update the ended giveaway message ${messageId}:`, error);
+        });
 
         if (winners.length > 0) {
           const winnerAnnouncement = `🎉 Congratulations ${winnerMentions}! You won the **${giveaway.prize || 'giveaway'}**! Please contact <@${giveaway.hostId}> to claim your prize.`;
           const winnerPingMsg = await channel.send({ content: winnerAnnouncement });
           giveaway.winnerPingMessageId = winnerPingMsg.id;
-          await markGiveawayEnded(client, giveawayId, giveaway);
+          await markGiveawayEnded(guildId, messageId, giveaway);
 
           try {
             await logEvent({

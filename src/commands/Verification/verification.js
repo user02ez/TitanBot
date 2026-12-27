@@ -7,6 +7,7 @@ import { removeVerification, verifyUser } from '../../services/verificationServi
 import { logger } from '../../utils/logger.js';
 import { InteractionHelper } from '../../utils/interactionHelper.js';
 import { getWelcomeConfig } from '../../utils/database.js';
+import { getRoleGrantProblem } from '../../utils/roleSafety.js';
 import verificationDashboard from './modules/verification_dashboard.js';
 
 export default {
@@ -140,22 +141,13 @@ async function handleSetup(interaction, guild, client) {
         );
     }
 
-    if (verifiedRole.id === guild.id || verifiedRole.managed) {
+    const problem = getRoleGrantProblem(verifiedRole);
+    if (problem) {
         throw createError(
-            'Invalid verified role selected',
+            'Unsafe or unassignable role selected',
             ErrorTypes.VALIDATION,
-            'Please choose a normal assignable role (not @everyone or an integration-managed role).',
-            { roleId: verifiedRole.id, managed: verifiedRole.managed }
-        );
-    }
-
-    const botRole = botMember.roles.highest;
-    if (verifiedRole.position >= botRole.position) {
-        throw createError(
-            "Role hierarchy error",
-            ErrorTypes.PERMISSION,
-            "The verified role must be below my highest role in the server role hierarchy.",
-            { rolePosition: verifiedRole.position, botRolePosition: botRole.position }
+            problem,
+            { guildId: guild.id, roleId: verifiedRole.id }
         );
     }
 

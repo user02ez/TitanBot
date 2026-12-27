@@ -4,6 +4,33 @@ import { db, getFromDb, setInDb, getWarningsKey, getWarningsPrefix } from '../..
 import { logger } from '../../utils/logger.js';
 import { createError, ErrorTypes, wrapServiceClassMethods } from '../../utils/errorHandler.js';
 
+function assertWarningList(warnings, context) {
+  if (Array.isArray(warnings)) {
+    return;
+  }
+
+  // Leave the stored value alone: these are moderation records someone may need to recover.
+  throw createError(
+    'Corrupted warning data',
+    ErrorTypes.DATABASE,
+    'The saved warnings for this member are not readable, so nothing was changed. Tell the server owner.',
+    { ...context, service: 'warningService' }
+  );
+}
+
+/** Change a member's warnings without losing a concurrent change. */
+async function updateWarnings(guildId, userId, change) {
+  const key = getWarningsKey(guildId, userId);
+
+  return await db.transaction(async () => {
+    const warnings = await getFromDb(key, []);
+    assertWarningList(warnings, { guildId, userId });
+    const { next, result } = change(warnings);
+    await setInDb(key, next);
+    return result;
+  }, { lockKey: key });
+}
+
 class WarningService {
 
   static async addWarning({
@@ -13,48 +40,30 @@ class WarningService {
     reason,
     timestamp = Date.now()
   }) {
-    const key = getWarningsKey(guildId, userId);
-    const warnings = await getFromDb(key, []);
-
-    if (!Array.isArray(warnings)) {
-      logger.warn(`Warnings for ${userId} in ${guildId} corrupted, resetting`);
-      await setInDb(key, []);
-      throw createError(
-        'Corrupted warning data',
-        ErrorTypes.DATABASE,
-        'Warning data was corrupted and has been reset. Please try again.',
-        { guildId, userId, service: 'warningService', operation: 'addWarning' }
-      );
-    }
-
-    const warning = {
-      id: Date.now(),
-      guildId,
-      userId,
-      moderatorId,
-      reason,
-      timestamp,
-      status: 'active'
-    };
-
-    warnings.push(warning);
-    await setInDb(key, warnings);
+    const result = await updateWarnings(guildId, userId, (warnings) => {
+      const warning = {
+        id: Date.now(),
+        guildId,
+        userId,
+        moderatorId,
+        reason,
+        timestamp,
+        status: 'active'
+      };
+      const next = [...warnings, warning];
+      return { next, result: { id: warning.id, totalCount: next.filter(w => w?.status !== 'deleted').length } };
+    });
 
     logger.info(`Warning added: ${userId} in ${guildId} by ${moderatorId}`);
-
-    return {
-      id: warning.id,
-      totalCount: warnings.length
-    };
+    return result;
   }
 
   static async getWarnings(guildId, userId) {
     const key = getWarningsKey(guildId, userId);
     const warnings = await getFromDb(key, []);
 
-    return Array.isArray(warnings)
-      ? warnings.filter(w => w && w.status !== 'deleted')
-      : [];
+    assertWarningList(warnings, { guildId, userId });
+    return warnings.filter(w => w && w.status !== 'deleted');
   }
 
   static async getWarningCount(guildId, userId) {
@@ -63,32 +72,32 @@ class WarningService {
   }
 
   static async removeWarning(guildId, userId, warningId) {
-    const key = getWarningsKey(guildId, userId);
-    const warnings = await getFromDb(key, []);
+    await updateWarnings(guildId, userId, (warnings) => {
+      const index = warnings.findIndex(w => w?.id === warningId);
+      if (index === -1) {
+        throw createError(
+          'Warning not found',
+          ErrorTypes.USER_INPUT,
+          'That warning could not be found. It may have already been removed.',
+          { guildId, userId, warningId, service: 'warningService', operation: 'removeWarning' }
+        );
+      }
 
-    const index = warnings.findIndex(w => w.id === warningId);
-    if (index === -1) {
-      throw createError(
-        'Warning not found',
-        ErrorTypes.USER_INPUT,
-        'That warning could not be found. It may have already been removed.',
-        { guildId, userId, warningId, service: 'warningService', operation: 'removeWarning' }
-      );
-    }
-
-    warnings[index].status = 'deleted';
-    await setInDb(key, warnings);
+      return {
+        next: warnings.map((w, i) => (i === index ? { ...w, status: 'deleted' } : w)),
+        result: true,
+      };
+    });
 
     logger.info(`Warning removed: ${warningId} for ${userId} in ${guildId}`);
     return { removed: true };
   }
 
   static async clearWarnings(guildId, userId) {
-    const key = getWarningsKey(guildId, userId);
-    const warnings = await getFromDb(key, []);
-    const count = warnings.length;
-
-    await setInDb(key, []);
+    const count = await updateWarnings(guildId, userId, (warnings) => ({
+      next: [],
+      result: warnings.filter(w => w && w.status !== 'deleted').length,
+    }));
 
     logger.info(`Warnings cleared for ${userId} in ${guildId} (${count} removed)`);
     return { count };

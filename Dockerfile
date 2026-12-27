@@ -1,13 +1,19 @@
-FROM node:20-alpine
+# Same Node version as .nvmrc and package.json "engines". Update all three together.
+FROM node:24.21.0-alpine@sha256:ebfe2f90462722a7a4de65e91990e97fe0d401c70e0e762c5b53302f905ec1c1
 
 WORKDIR /usr/src/app
 
 ENV NODE_ENV=production
 
 COPY package*.json ./
-RUN npm ci --omit=dev
+RUN npm ci --omit=dev --ignore-scripts
 
-COPY . .
+COPY --chown=node:node . .
+
+# The bot writes logs here, and the backup scripts write dumps.
+RUN mkdir -p logs backups && chown node:node logs backups
+
+USER node
 
 EXPOSE 3000
 

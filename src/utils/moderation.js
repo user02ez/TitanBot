@@ -3,7 +3,8 @@
 import { logEvent as logAuditEvent, EVENT_TYPES } from '../services/loggingService.js';
 import { formatLogLine } from './logging/logEmbeds.js';
 import { logger } from './logger.js';
-import { getFromDb, setInDb } from './database.js';
+import { db, getFromDb, setInDb } from './database.js';
+import { createError, ErrorTypes } from './errorHandler.js';
 
 const ACTION_TO_EVENT_TYPE = {
   'Member Banned': EVENT_TYPES.MODERATION_BAN,
@@ -96,44 +97,23 @@ export async function logEvent({ client, guild, guildId, event }) {
   }
 }
 
-export async function generateCaseId(client, guildId) {
-  try {
-    const caseKey = `moderation_cases_${guildId}`;
-    const currentCase = await getFromDb(caseKey, 0);
-    const nextCase = currentCase + 1;
-    await setInDb(caseKey, nextCase);
-    return nextCase;
-  } catch (error) {
-    logger.error("Error generating case ID:", error);
-return Date.now();
-  }
-}
+/** Allocate a case number and store the case. Both are saved or neither is. */
+async function createModerationCase(guildId, caseData) {
+  const counterKey = `moderation_cases_${guildId}`;
+  const caseListKey = `moderation_cases_list_${guildId}`;
 
-export async function storeModerationCase({ guildId, caseId, caseData }) {
-  try {
-    const caseKey = `moderation_case_${guildId}_${caseId}`;
-    const caseDataWithTimestamp = {
-      ...caseData,
-      createdAt: new Date().toISOString(),
-      caseId
-    };
-    
-    await setInDb(caseKey, caseDataWithTimestamp);
-    
-    const caseListKey = `moderation_cases_list_${guildId}`;
+  return await db.transaction(async () => {
+    const caseId = await db.increment(counterKey);
+    const caseRecord = { ...caseData, createdAt: new Date().toISOString(), caseId };
+
+    await setInDb(`moderation_case_${guildId}_${caseId}`, caseRecord);
+
     const caseList = await getFromDb(caseListKey, []);
-    caseList.push(caseDataWithTimestamp);
-    
-    if (caseList.length > 1000) {
-      caseList.splice(0, caseList.length - 1000);
-    }
-    
-    await setInDb(caseListKey, caseList);
-    return true;
-  } catch (error) {
-    logger.error("Error storing moderation case:", error);
-    return false;
-  }
+    caseList.push(caseRecord);
+    await setInDb(caseListKey, caseList.slice(-1000));
+
+    return caseId;
+  }, { lockKey: counterKey });
 }
 
 export async function getModerationCases(guildId, filters = {}) {
@@ -164,17 +144,21 @@ export async function getModerationCases(guildId, filters = {}) {
     return filteredCases.slice(offset, offset + limit);
   } catch (error) {
     logger.error("Error getting moderation cases:", error);
-    return [];
+    throw error;
   }
 }
 
+/**
+ * Record an action that has already happened on Discord. If the case cannot be
+ * saved, the log channel still gets the event and the moderator is told that the
+ * action worked but the record did not.
+ */
 export async function logModerationAction({ client, guild, event }) {
-  const caseId = await generateCaseId(client, guild.id);
-  
-  await storeModerationCase({
-    guildId: guild.id,
-    caseId,
-    caseData: {
+  let caseId = null;
+  let caseError = null;
+
+  try {
+    caseId = await createModerationCase(guild.id, {
       action: event.action,
       target: event.target,
       executor: event.executor,
@@ -183,9 +167,12 @@ export async function logModerationAction({ client, guild, event }) {
       metadata: event.metadata,
       targetUserId: event.metadata?.userId,
       moderatorId: event.metadata?.moderatorId
-    }
-  });
-  
+    });
+  } catch (error) {
+    logger.error('Moderation case was not saved:', { guildId: guild.id, action: event.action, error });
+    caseError = error;
+  }
+
   await logEvent({
     client,
     guild,
@@ -194,6 +181,17 @@ export async function logModerationAction({ client, guild, event }) {
       caseId
     }
   });
-  
+
+  if (caseError) {
+    const error = createError(
+      `Moderation case not saved for "${event.action}": ${caseError.message}`,
+      ErrorTypes.DATABASE,
+      `**${event.action}** went through for ${event.target}, but I could not save the case record. Do not repeat the action. Write down what happened and tell the server owner.`,
+      { guildId: guild.id, action: event.action },
+    );
+    error.cause = caseError;
+    throw error;
+  }
+
   return caseId;
 }

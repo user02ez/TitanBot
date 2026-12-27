@@ -4,7 +4,7 @@ import { WarningService } from '../services/moderation/warningService.js';
 import { InteractionHelper } from '../utils/interactionHelper.js';
 import { logger } from '../utils/logger.js';
 
-import { replyUserError, ErrorTypes } from '../utils/errorHandler.js';
+import { handleInteractionError, replyUserError, ErrorTypes } from '../utils/errorHandler.js';
 const warningDeleteSpecificHandler = {
   name: 'warning_delete_specific',
   async execute(interaction, client) {
@@ -117,7 +117,7 @@ async function warningDeleteModalHandler(interaction, client) {
     });
   } catch (error) {
     logger.error('Warning delete modal handler error:', error);
-    await replyUserError(interaction, { type: ErrorTypes.UNKNOWN, message: 'Failed to delete warning.' });
+    await handleInteractionError(interaction, error, { type: 'modal', handler: 'warning_delete' });
   }
 }
 
@@ -150,11 +150,7 @@ async function warningClearConfirmModalHandler(interaction, client) {
     });
   } catch (error) {
     logger.error('Warning clear confirm modal handler error:', error);
-    if (!interaction.replied && !interaction.deferred) {
-      await replyUserError(interaction, { type: ErrorTypes.UNKNOWN, message: 'Failed to clear warnings.' });
-    } else {
-      await replyUserError(interaction, { type: ErrorTypes.UNKNOWN, message: 'Failed to clear warnings.' });
-    }
+    await handleInteractionError(interaction, error, { type: 'modal', handler: 'warning_clear' });
   }
 }
 

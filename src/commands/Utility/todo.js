@@ -1,6 +1,6 @@
 import { SlashCommandBuilder, PermissionFlagsBits, PermissionsBitField, ChannelType, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import { createEmbed, successEmbed, infoEmbed, warningEmbed } from '../../utils/embeds.js';
-import { getFromDb, setInDb } from '../../utils/database.js';
+import { db, getFromDb, setInDb } from '../../utils/database.js';
 import { logger } from '../../utils/logger.js';
 import { replyUserError, ErrorTypes } from '../../utils/errorHandler.js';
 import { InteractionHelper } from '../../utils/interactionHelper.js';
@@ -169,6 +169,15 @@ export default {
             return listData;
         }
 
+        async function addListToUser(memberId, listId) {
+            const key = `user_shared_lists_${memberId}`;
+            const stored = await getFromDb(key, []);
+            const lists = Array.isArray(stored) ? stored : [];
+            if (!lists.includes(listId)) {
+                await setInDb(key, [...lists, listId]);
+            }
+        }
+
         const deferSuccess = await InteractionHelper.safeDefer(interaction);
         if (!deferSuccess) {
             logger.warn(`Todo interaction defer failed`, {
@@ -185,14 +194,10 @@ export default {
                     const listName = interaction.options.getString('name');
                     const listId = generateShareId();
 
-                    await getOrCreateSharedList(listId, userId, listName);
-
-                    const userSharedLists = await getFromDb(`user_shared_lists_${userId}`, []);
-                    const sharedListsArray = Array.isArray(userSharedLists) ? userSharedLists : [];
-                    if (!sharedListsArray.includes(listId)) {
-                        sharedListsArray.push(listId);
-                        await setInDb(`user_shared_lists_${userId}`, sharedListsArray);
-                    }
+                    await db.transaction(async () => {
+                        await getOrCreateSharedList(listId, userId, listName);
+                        await addListToUser(userId, listId);
+                    });
 
                     return await InteractionHelper.safeEditReply(interaction, {
                         embeds: [
@@ -220,14 +225,10 @@ export default {
 
                     if (!listData.members.includes(memberToAdd.id)) {
                         listData.members.push(memberToAdd.id);
-                        await setInDb(`shared_todo_${listId}`, listData);
-
-                        const memberLists = await getFromDb(`user_shared_lists_${memberToAdd.id}`, []);
-                        const memberListsArray = Array.isArray(memberLists) ? memberLists : [];
-                        if (!memberListsArray.includes(listId)) {
-                            memberListsArray.push(listId);
-                            await setInDb(`user_shared_lists_${memberToAdd.id}`, memberListsArray);
-                        }
+                        await db.transaction(async () => {
+                            await setInDb(`shared_todo_${listId}`, listData);
+                            await addListToUser(memberToAdd.id, listId);
+                        });
 
                         return await InteractionHelper.safeEditReply(interaction, {
                             embeds: [

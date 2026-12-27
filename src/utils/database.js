@@ -1,6 +1,8 @@
 // database.js — facade re-exporting split modules for backward compatibility
 
 import { pgDb } from './postgresDatabase.js';
+import { pgConfig } from '../config/database/postgres.js';
+import { createError, ErrorTypes } from './errorHandler.js';
 import { logger } from './logger.js';
 import { BotConfig, getDefaultApplicationQuestions } from '../config/bot.js';
 
@@ -60,53 +62,25 @@ export {
     getGuildTicketStats,
 } from './database/tickets.js';
 
-import { db, getFromDb, setInDb } from './database/wrapper.js';
+import { db } from './database/wrapper.js';
 import {
-    getGuildConfigKey,
-    getGuildBirthdaysKey,
-    getLevelingKey,
-    getUserLevelKey,
     getApplicationRolesKey,
     getApplicationSettingsKey,
     getUserApplicationsKey,
     getApplicationKey,
     getJoinToCreateConfigKey,
-    getJoinToCreateChannelsKey,
     getWelcomeConfigKey,
-    getEconomyKey,
-    getAFKKey,
-    getUserLevelPrefix,
+    getGuildBirthdaysKey,
+    getGuildGiveawaysKey,
 } from './database/keys.js';
 
 export async function insertVerificationAudit(record) {
-    try {
-        if (!db.initialized) {
-            await db.initialize();
-        }
+    return await pgDb.insertVerificationAudit(record);
+}
 
-        if (db.isAvailable() && typeof pgDb.insertVerificationAudit === 'function') {
-            return await pgDb.insertVerificationAudit(record);
-        }
-
-        const key = `verification:audit:${record.guildId}`;
-        const existing = await getFromDb(key, []);
-        const auditEntries = Array.isArray(existing) ? existing : [];
-        const maxInMemoryAuditEntries = BotConfig?.verification?.maxInMemoryAuditEntries ?? 1000;
-
-        auditEntries.push({
-            ...record,
-            createdAt: record.createdAt || new Date().toISOString()
-        });
-
-        if (auditEntries.length > maxInMemoryAuditEntries) {
-            auditEntries.splice(0, auditEntries.length - maxInMemoryAuditEntries);
-        }
-
-        await setInDb(key, auditEntries);
-        return true;
-    } catch (error) {
-        logger.error('Error storing verification audit:', error);
-        return false;
+function requireDatabase(client) {
+    if (!client?.db) {
+        throw createError('Database client is not available', ErrorTypes.DATABASE);
     }
 }
 
@@ -150,191 +124,68 @@ export const getColor = (path, fallback = "#000000") => {
     return typeof current === "string" ? current : fallback;
 };
 
-export async function getGuildBirthdays(client, guildId) {
-    const key = getGuildBirthdaysKey(guildId);
-    try {
-        if (!client.db || typeof client.db.get !== "function") {
-            logger.error("Database client is not available for getGuildBirthdays.");
-            return {};
-        }
+export async function getEndedGiveaways() {
+    const result = await db.query(
+        `SELECT id, guild_id, message_id, data, ends_at
+         FROM ${pgConfig.tables.giveaways}
+         WHERE ends_at <= NOW()
+         AND COALESCE((data->>'ended')::boolean, false) = false
+         ORDER BY ends_at ASC`,
+    );
 
-        const rawData = await client.db.get(key, {});
-        return unwrapReplitData(rawData) || {};
-    } catch (error) {
-        logger.error(`Error retrieving birthdays for guild ${guildId}:`, error);
-        return {};
+    return result.rows;
+}
+
+/**
+ * Matched on message ID, not row ID: saving any giveaway rewrites the guild's rows
+ * with new row IDs, so a row ID read earlier can already be stale. The lock keeps
+ * this from landing in the middle of such a rewrite, which would undo it.
+ */
+export async function markGiveawayEnded(guildId, messageId, endedData) {
+    const result = await db.transaction(() => db.query(
+        `UPDATE ${pgConfig.tables.giveaways}
+         SET data = $1, updated_at = NOW()
+         WHERE guild_id = $2 AND message_id = $3`,
+        [endedData, guildId, messageId],
+    ), { lockKey: getGuildGiveawaysKey(guildId) });
+
+    if (result.rowCount === 0) {
+        throw createError(
+            `Giveaway ${messageId} not found while marking it ended`,
+            ErrorTypes.DATABASE,
+            'That giveaway could not be found in the database.',
+            { guildId, messageId },
+        );
     }
+}
+
+// Used only by the birthday module, which is excluded from loading.
+export async function getGuildBirthdays(client, guildId) {
+    return unwrapReplitData(await client.db.get(getGuildBirthdaysKey(guildId), {})) || {};
 }
 
 export async function setBirthday(client, guildId, userId, month, day) {
-    try {
-        if (!client.db || typeof client.db.set !== "function") {
-            logger.error("Database client is not available for setBirthday.");
-            return false;
-        }
-
-        const key = getGuildBirthdaysKey(guildId);
-        const birthdays = await getGuildBirthdays(client, guildId);
-        birthdays[userId] = { month, day };
-        await client.db.set(key, birthdays);
-        return true;
-    } catch (error) {
-        logger.error(`Error setting birthday for user ${userId} in guild ${guildId}:`, error);
-        return false;
-    }
+    const birthdays = await getGuildBirthdays(client, guildId);
+    birthdays[userId] = { month, day };
+    await client.db.set(getGuildBirthdaysKey(guildId), birthdays);
+    return true;
 }
 
 export async function deleteBirthday(client, guildId, userId) {
-    try {
-        if (!client.db || typeof client.db.set !== "function") {
-            logger.error("Database client is not available for deleteBirthday.");
-            return false;
-        }
-
-        const key = getGuildBirthdaysKey(guildId);
-        const birthdays = await getGuildBirthdays(client, guildId);
-        if (birthdays[userId]) {
-            delete birthdays[userId];
-            await client.db.set(key, birthdays);
-        }
-        return true;
-    } catch (error) {
-        logger.error(`Error deleting birthday for user ${userId} in guild ${guildId}:`, error);
-        return false;
+    const birthdays = await getGuildBirthdays(client, guildId);
+    if (birthdays[userId]) {
+        delete birthdays[userId];
+        await client.db.set(getGuildBirthdaysKey(guildId), birthdays);
     }
+    return true;
 }
 
 export function getMonthName(monthNum) {
     const months = [
         'January', 'February', 'March', 'April', 'May', 'June',
-        'July', 'August', 'September', 'October', 'November', 'December'
+        'July', 'August', 'September', 'October', 'November', 'December',
     ];
-    const index = Math.max(0, Math.min(monthNum - 1, 11));
-    return monthNum >= 1 && monthNum <= 12 ? months[index] : 'Invalid Month';
-}
-
-function isPostgresSqlReady(dbWrapper) {
-    return Boolean(
-        dbWrapper?.db?.pool &&
-        typeof dbWrapper.db.isAvailable === 'function' &&
-        dbWrapper.db.isAvailable(),
-    );
-}
-
-async function getEndedGiveawaysFromKv(client) {
-    const wrapper = client?.db;
-    if (!wrapper || typeof wrapper.list !== 'function' || typeof wrapper.get !== 'function') {
-        return [];
-    }
-
-    const keys = await wrapper.list('guild:');
-    const ended = [];
-    const now = Date.now();
-
-    for (const key of keys) {
-        if (!key.endsWith(':giveaways')) {
-            continue;
-        }
-
-        const guildId = key.split(':')[1];
-        if (!guildId) {
-            continue;
-        }
-
-        const rawGiveaways = await wrapper.get(key, {});
-        const unwrapped = unwrapReplitData(rawGiveaways) || {};
-        const giveaways = Array.isArray(unwrapped) ? unwrapped : Object.values(unwrapped);
-
-        for (const giveaway of giveaways) {
-            if (!giveaway?.messageId || giveaway.ended || giveaway.isEnded) {
-                continue;
-            }
-
-            const endTime = giveaway.endsAt || giveaway.endTime;
-            if (!endTime || now < Number(endTime)) {
-                continue;
-            }
-
-            ended.push({
-                id: giveaway.id || giveaway.messageId,
-                guild_id: guildId,
-                message_id: giveaway.messageId,
-                data: giveaway,
-                ends_at: new Date(Number(endTime)),
-            });
-        }
-    }
-
-    return ended.sort((a, b) => new Date(a.ends_at) - new Date(b.ends_at));
-}
-
-export async function getEndedGiveaways(client) {
-    try {
-        const wrapper = client?.db;
-        if (!wrapper || typeof wrapper.get !== 'function') {
-            return [];
-        }
-
-        if (isPostgresSqlReady(wrapper)) {
-            const { pgConfig } = await import('../config/database/postgres.js');
-
-            const result = await wrapper.db.pool.query(
-                `SELECT id, guild_id, message_id, data, ends_at 
-                 FROM ${pgConfig.tables.giveaways} 
-                 WHERE ends_at <= NOW() 
-                 AND COALESCE((data->>'ended')::boolean, false) = false
-                 ORDER BY ends_at ASC`,
-            );
-
-            return result.rows || [];
-        }
-
-        if (wrapper.isDegraded?.()) {
-            logger.debug('Postgres SQL unavailable for ended giveaways; scanning key-value store');
-        }
-
-        return await getEndedGiveawaysFromKv(client);
-    } catch (error) {
-        logger.error('Error getting ended giveaways:', error);
-        try {
-            return await getEndedGiveawaysFromKv(client);
-        } catch {
-            return [];
-        }
-    }
-}
-
-export async function markGiveawayEnded(client, giveawayId, endedData) {
-    try {
-        const wrapper = client?.db;
-        if (!wrapper || typeof wrapper.get !== 'function') {
-            return false;
-        }
-
-        if (isPostgresSqlReady(wrapper)) {
-            const { pgConfig } = await import('../config/database/postgres.js');
-
-            await wrapper.db.pool.query(
-                `UPDATE ${pgConfig.tables.giveaways} 
-                 SET data = $1, updated_at = NOW() 
-                 WHERE id = $2`,
-                [endedData, giveawayId],
-            );
-
-            return true;
-        }
-
-        const guildId = endedData?.guildId;
-        if (!guildId || !endedData?.messageId) {
-            return false;
-        }
-
-        const { saveGiveaway } = await import('./giveaways.js');
-        return saveGiveaway(client, guildId, endedData);
-    } catch (error) {
-        logger.error('Error marking giveaway as ended:', error);
-        return false;
-    }
+    return months[monthNum - 1] ?? 'Invalid Month';
 }
 
 function normalizeWelcomeConfig(raw = {}) {
@@ -386,10 +237,7 @@ function normalizeWelcomeConfig(raw = {}) {
 }
 
 export async function getWelcomeConfig(client, guildId) {
-    if (!client.db) {
-        logger.warn('Database not available for getWelcomeConfig');
-        return normalizeWelcomeConfig();
-    }
+    requireDatabase(client);
     
     const key = getWelcomeConfigKey(guildId);
     try {
@@ -398,17 +246,14 @@ export async function getWelcomeConfig(client, guildId) {
         return normalizeWelcomeConfig(unwrapped);
     } catch (error) {
         logger.error(`Error getting welcome config for guild ${guildId}:`, error);
-        return normalizeWelcomeConfig();
+        throw error;
     }
 }
 
 export async function saveWelcomeConfig(client, guildId, config) {
     const key = getWelcomeConfigKey(guildId);
     try {
-        if (!client.db || typeof client.db.set !== 'function') {
-            logger.error('Database client is not available for saveWelcomeConfig.');
-            return false;
-        }
+        requireDatabase(client);
 
         const existingConfig = await getWelcomeConfig(client, guildId);
         const mergedConfig = { ...existingConfig, ...config };
@@ -417,7 +262,7 @@ export async function saveWelcomeConfig(client, guildId, config) {
         return true;
     } catch (error) {
         logger.error(`Error saving welcome config for guild ${guildId}:`, error);
-        return false;
+        throw error;
     }
 }
 
@@ -434,176 +279,9 @@ export async function updateWelcomeConfig(client, guildId, updates) {
     }
 }
 
-export async function getLevelingConfig(client, guildId) {
-    const key = getLevelingKey(guildId);
-    try {
-        const config = await getFromDb(key, {
-            enabled: false,
-            xpPerMessage: 10,
-            xpPerMinute: 60,
-            cooldownEnabled: true,
-            messageLengthMultiplier: true,
-            levelUpMessages: true,
-            levelUpChannel: null,
-            roles: {},
-            milestones: {}
-        });
-        
-        return config;
-    } catch (error) {
-        logger.error('Error getting leveling config:', error);
-        return {
-            enabled: false,
-            xpPerMessage: 10,
-            xpPerMinute: 60,
-            cooldownEnabled: true,
-            messageLengthMultiplier: true,
-            levelUpMessages: true,
-            levelUpChannel: null,
-            roles: {},
-            milestones: {}
-        };
-    }
-}
-
-export async function saveLevelingConfig(client, guildId, config) {
-    const key = getLevelingKey(guildId);
-    try {
-        await setInDb(key, config);
-        return true;
-    } catch (error) {
-        logger.error(`Error saving leveling config for guild ${guildId}:`, error);
-        return false;
-    }
-}
-
-export async function getUserLevelData(client, guildId, userId) {
-    const key = getUserLevelKey(guildId, userId);
-    try {
-        const data = await getFromDb(key, null);
-        if (!data) {
-            return {
-                xp: 0,
-                level: 0,
-                totalXp: 0,
-                lastMessage: 0,
-                rank: 0,
-                xpToNextLevel: getXpForLevel(1)
-            };
-        }
-        
-        const levelData = {
-            xp: data.xp || 0,
-            level: data.level || 0,
-            totalXp: data.totalXp || 0,
-            lastMessage: data.lastMessage || 0,
-            rank: data.rank || 0,
-            xpToNextLevel: getXpForLevel((data.level || 0) + 1)
-        };
-        
-        return levelData;
-    } catch (error) {
-        logger.error(`Error getting level data for user ${userId} in guild ${guildId}:`, error);
-        return {
-            xp: 0,
-            level: 0,
-            totalXp: 0,
-            lastMessage: 0,
-            rank: 0,
-            xpToNextLevel: getXpForLevel(1)
-        };
-    }
-}
-
-export async function saveUserLevelData(client, guildId, userId, data) {
-    const key = getUserLevelKey(guildId, userId);
-    try {
-        const levelData = {
-            ...data,
-            xp: data.xp || 0,
-            level: data.level || 0,
-            totalXp: data.totalXp || 0,
-            lastMessage: data.lastMessage || 0,
-            rank: data.rank || 0,
-            updatedAt: Date.now()
-        };
-        
-        await setInDb(key, levelData);
-        return true;
-    } catch (error) {
-        logger.error(`Error saving level data for user ${userId} in guild ${guildId}:`, error);
-        return false;
-    }
-}
-
-export function getXpForLevel(level) {
-    return 5 * Math.pow(level, 2) + 50 * level + 50;
-}
-
-export async function getLeaderboard(client, guildId, limit = 10) {
-    try {
-        if (!client.db || typeof client.db.list !== "function") {
-            logger.error("Database client is not available for getLeaderboard.");
-            return [];
-        }
-
-        const prefix = getUserLevelPrefix(guildId);
-        let keys = await client.db.list(prefix);
-        
-        if (!Array.isArray(keys)) {
-            if (typeof keys === 'object' && keys !== null) {
-                keys = Object.keys(keys).filter(key => key.startsWith(prefix));
-            } else {
-                return [];
-            }
-        }
-        
-        if (keys.length === 0) {
-            return [];
-        }
-        
-        const userDataPromises = keys.map(async (key) => {
-            try {
-                const userId = key.replace(prefix, '');
-                const data = await client.db.get(key);
-                if (!data) return null;
-                
-                const unwrapped = unwrapReplitData(data);
-                return {
-                    userId,
-                    xp: unwrapped.xp || 0,
-                    level: unwrapped.level || 0,
-                    totalXp: unwrapped.totalXp || 0,
-rank: 0
-                };
-            } catch (error) {
-                logger.error(`Error processing leaderboard key ${key}:`, error);
-                return null;
-            }
-        });
-        
-        let userData = (await Promise.all(userDataPromises)).filter(Boolean);
-        
-        userData.sort((a, b) => (b.totalXp || 0) - (a.totalXp || 0));
-        
-        userData = userData.map((user, index) => ({
-            ...user,
-            rank: index + 1
-        }));
-        
-        return userData.slice(0, limit);
-    } catch (error) {
-        logger.error(`Error getting leaderboard for guild ${guildId}:`, error);
-        return [];
-    }
-}
-
 export async function getApplicationRoles(client, guildId) {
     try {
-        if (!client.db || typeof client.db.get !== "function") {
-            logger.error("Database client is not available for getApplicationRoles.");
-            return [];
-        }
+        requireDatabase(client);
 
         const key = getApplicationRolesKey(guildId);
         const roles = await client.db.get(key, []);
@@ -611,23 +289,20 @@ export async function getApplicationRoles(client, guildId) {
         return Array.isArray(unwrappedRoles) ? unwrappedRoles : [];
     } catch (error) {
         logger.error(`Error getting application roles for guild ${guildId}:`, error);
-        return [];
+        throw error;
     }
 }
 
 export async function saveApplicationRoles(client, guildId, roles) {
     try {
-        if (!client.db || typeof client.db.set !== "function") {
-            logger.error("Database client is not available for saveApplicationRoles.");
-            return false;
-        }
+        requireDatabase(client);
 
         const key = getApplicationRolesKey(guildId);
         await client.db.set(key, roles);
         return true;
     } catch (error) {
         logger.error(`Error saving application roles for guild ${guildId}:`, error);
-        return false;
+        throw error;
     }
 }
 
@@ -657,10 +332,7 @@ function buildApplicationSettingsDefaults() {
 }
 
 export async function getApplicationSettings(client, guildId) {
-    if (!client.db) {
-        logger.warn('Database not available for getApplicationSettings');
-        return buildApplicationSettingsDefaults();
-    }
+    requireDatabase(client);
     
     const key = getApplicationSettingsKey(guildId);
     try {
@@ -672,7 +344,7 @@ export async function getApplicationSettings(client, guildId) {
         return { ...defaultSettings, ...unwrapped };
     } catch (error) {
         logger.error(`Error getting application settings for guild ${guildId}:`, error);
-        return buildApplicationSettingsDefaults();
+        throw error;
     }
 }
 
@@ -716,32 +388,32 @@ export async function deleteApplication(client, guildId, applicationId, userIdHi
     const key = getApplicationKey(guildId, applicationId);
 
     try {
-        const existing = unwrapReplitData(await client.db.get(key, null));
-        const userId = userIdHint || existing?.userId || null;
+        await client.db.transaction(async () => {
+            const existing = unwrapReplitData(await client.db.get(key, null));
+            const userId = userIdHint || existing?.userId || null;
 
-        await client.db.delete(key);
+            await client.db.delete(key);
 
-        if (userId) {
-            const userKey = getUserApplicationsKey(guildId, userId);
-            const userApplications = await client.db.get(userKey, []);
-            const unwrapped = unwrapReplitData(userApplications);
-            const ids = Array.isArray(unwrapped) ? unwrapped : [];
-            const filtered = ids.filter(id => id !== applicationId);
-            await client.db.set(userKey, filtered);
-        }
+            if (userId) {
+                const userKey = getUserApplicationsKey(guildId, userId);
+                const userApplications = await client.db.get(userKey, []);
+                const unwrapped = unwrapReplitData(userApplications);
+                const ids = Array.isArray(unwrapped) ? unwrapped : [];
+                const filtered = ids.filter(id => id !== applicationId);
+                await client.db.set(userKey, filtered);
+            }
+        });
 
         return true;
     } catch (error) {
         logger.error(`Error deleting application ${applicationId} in guild ${guildId}:`, error);
-        return false;
+        throw error;
     }
 }
 
 export async function cleanupExpiredApplications(client, guildId) {
     try {
-        if (!client.db || typeof client.db.list !== 'function') {
-            return { removed: 0, scanned: 0 };
-        }
+        requireDatabase(client);
 
         const settings = await getApplicationSettings(client, guildId);
         const retentionDays = getApplicationRetentionDays(settings);
@@ -779,7 +451,7 @@ export async function cleanupExpiredApplications(client, guildId) {
         return { removed, scanned: applicationKeys.length };
     } catch (error) {
         logger.error(`Error cleaning expired applications for guild ${guildId}:`, error);
-        return { removed: 0, scanned: 0 };
+        throw error;
     }
 }
 
@@ -793,7 +465,7 @@ export async function saveApplicationSettings(client, guildId, settings) {
         return true;
     } catch (error) {
         logger.error(`Error saving application settings for guild ${guildId}:`, error);
-        return false;
+        throw error;
     }
 }
 
@@ -803,48 +475,40 @@ function getApplicationRoleSettingsKey(guildId, roleId) {
 
 export async function getApplicationRoleSettings(client, guildId, roleId) {
     try {
-        if (!client.db || typeof client.db.get !== "function") {
-            return { questions: null, logChannelId: null };
-        }
+        requireDatabase(client);
 
         const key = getApplicationRoleSettingsKey(guildId, roleId);
         const settings = await client.db.get(key, {});
         return unwrapReplitData(settings) || { questions: null, logChannelId: null };
     } catch (error) {
         logger.error(`Error getting application role settings for ${guildId}:${roleId}:`, error);
-        return { questions: null, logChannelId: null };
+        throw error;
     }
 }
 
 export async function saveApplicationRoleSettings(client, guildId, roleId, settings) {
     try {
-        if (!client.db || typeof client.db.set !== "function") {
-            logger.error("Database client is not available for saveApplicationRoleSettings.");
-            return false;
-        }
+        requireDatabase(client);
 
         const key = getApplicationRoleSettingsKey(guildId, roleId);
         await client.db.set(key, settings);
         return true;
     } catch (error) {
         logger.error(`Error saving application role settings for ${guildId}:${roleId}:`, error);
-        return false;
+        throw error;
     }
 }
 
 export async function deleteApplicationRoleSettings(client, guildId, roleId) {
     try {
-        if (!client.db || typeof client.db.delete !== "function") {
-            logger.error("Database client is not available for deleteApplicationRoleSettings.");
-            return false;
-        }
+        requireDatabase(client);
 
         const key = getApplicationRoleSettingsKey(guildId, roleId);
         await client.db.delete(key);
         return true;
     } catch (error) {
         logger.error(`Error deleting application role settings for ${guildId}:${roleId}:`, error);
-        return false;
+        throw error;
     }
 }
 
@@ -865,21 +529,16 @@ status: 'pending',
     };
     
     try {
-        if (!client.db || typeof client.db.set !== "function") {
-            logger.error("Database client is not available for createApplication.");
-            throw new Error("Database not available");
-        }
+        requireDatabase(client);
 
-        await client.db.set(key, newApplication);
-        
         const userKey = getUserApplicationsKey(guildId, userId);
-        const userApplications = await client.db.get(userKey, []);
-        const unwrappedApplications = unwrapReplitData(userApplications);
-        
-        const applicationsArray = Array.isArray(unwrappedApplications) ? unwrappedApplications : [];
-        applicationsArray.push(applicationId);
-        
-        await client.db.set(userKey, applicationsArray);
+        await client.db.transaction(async () => {
+            await client.db.set(key, newApplication);
+
+            const userApplications = unwrapReplitData(await client.db.get(userKey, []));
+            const applicationIds = Array.isArray(userApplications) ? userApplications : [];
+            await client.db.set(userKey, [...applicationIds, applicationId]);
+        }, { lockKey: userKey });
         if (process.env.NODE_ENV !== 'production') {
             logger.debug(`Successfully created application ${applicationId} for user ${userId}`);
         }
@@ -899,7 +558,7 @@ export async function getApplication(client, guildId, applicationId) {
         return unwrapReplitData(application);
     } catch (error) {
         logger.error(`Error getting application ${applicationId} in guild ${guildId}:`, error);
-        return null;
+        throw error;
     }
 }
 
@@ -928,10 +587,7 @@ export async function updateApplication(client, guildId, applicationId, updates)
 export async function getUserApplications(client, guildId, userId) {
     const userKey = getUserApplicationsKey(guildId, userId);
     try {
-        if (!client.db || typeof client.db.get !== "function") {
-            logger.error("Database client is not available for getUserApplications.");
-            return [];
-        }
+        requireDatabase(client);
 
         await cleanupExpiredApplications(client, guildId);
 
@@ -948,7 +604,7 @@ export async function getUserApplications(client, guildId, userId) {
         return applications.filter(Boolean);
     } catch (error) {
         logger.error(`Error getting applications for user ${userId} in guild ${guildId}:`, error);
-        return [];
+        throw error;
     }
 }
 
@@ -961,10 +617,7 @@ export async function getApplications(client, guildId, filters = {}) {
     } = filters;
     
     try {
-        if (!client.db || typeof client.db.list !== "function") {
-            logger.error("Database client is not available for getApplications.");
-            return [];
-        }
+        requireDatabase(client);
 
         await cleanupExpiredApplications(client, guildId);
 
@@ -1001,23 +654,12 @@ export async function getApplications(client, guildId, filters = {}) {
         return applications.slice(offset, offset + limit);
     } catch (error) {
         logger.error(`Error getting applications for guild ${guildId}:`, error);
-        return [];
+        throw error;
     }
 }
 
 export async function getJoinToCreateConfig(client, guildId) {
-    if (!client.db) {
-        logger.warn('Database not available for getJoinToCreateConfig');
-        return {
-            enabled: false,
-            triggerChannels: [],
-            categoryId: null,
-            channelNameTemplate: "{username}'s Room",
-            userLimit: 0,
-            bitrate: 64000,
-            temporaryChannels: {}
-        };
-    }
+    requireDatabase(client);
     
     const key = getJoinToCreateConfigKey(guildId);
     try {
@@ -1036,15 +678,7 @@ export async function getJoinToCreateConfig(client, guildId) {
         };
     } catch (error) {
         logger.error(`Error getting Join to Create config for guild ${guildId}:`, error);
-        return {
-            enabled: false,
-            triggerChannels: [],
-            categoryId: null,
-            channelNameTemplate: "{username}'s Room",
-            userLimit: 0,
-            bitrate: 64000,
-            temporaryChannels: {}
-        };
+        throw error;
     }
 }
 
@@ -1058,7 +692,7 @@ export async function saveJoinToCreateConfig(client, guildId, config) {
         return true;
     } catch (error) {
         logger.error(`Error saving Join to Create config for guild ${guildId}:`, error);
-        return false;
+        throw error;
     }
 }
 
@@ -1100,7 +734,7 @@ export async function addJoinToCreateTrigger(client, guildId, channelId, options
         return await saveJoinToCreateConfig(client, guildId, config);
     } catch (error) {
         logger.error(`Error adding Join to Create trigger for guild ${guildId}:`, error);
-        return false;
+        throw error;
     }
 }
 
@@ -1123,7 +757,7 @@ export async function removeJoinToCreateTrigger(client, guildId, channelId) {
         return await saveJoinToCreateConfig(client, guildId, config);
     } catch (error) {
         logger.error(`Error removing Join to Create trigger for guild ${guildId}:`, error);
-        return false;
+        throw error;
     }
 }
 
@@ -1140,7 +774,7 @@ export async function registerTemporaryChannel(client, guildId, channelId, owner
         return await saveJoinToCreateConfig(client, guildId, config);
     } catch (error) {
         logger.error(`Error registering temporary channel for guild ${guildId}:`, error);
-        return false;
+        throw error;
     }
 }
 
@@ -1156,7 +790,7 @@ export async function unregisterTemporaryChannel(client, guildId, channelId) {
         return false;
     } catch (error) {
         logger.error(`Error unregistering temporary channel for guild ${guildId}:`, error);
-        return false;
+        throw error;
     }
 }
 
@@ -1166,7 +800,7 @@ export async function getTemporaryChannelInfo(client, guildId, channelId) {
         return config.temporaryChannels[channelId] || null;
     } catch (error) {
         logger.error(`Error getting temporary channel info for guild ${guildId}:`, error);
-        return null;
+        throw error;
     }
 }
 

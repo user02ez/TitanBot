@@ -7,11 +7,13 @@ on:
 
 jobs:
   restore-drill:
-    runs-on: ubuntu-latest
+    # This release installs PostgreSQL client 16. Client 17 and later write a setting
+    # into backups that a PostgreSQL 15 server refuses.
+    runs-on: ubuntu-24.04
 
     services:
       postgres:
-        image: postgres:16
+        image: postgres:15
         env:
           POSTGRES_USER: titanbot
           POSTGRES_PASSWORD: titanbot
@@ -32,8 +34,6 @@ jobs:
       POSTGRES_USER: titanbot
       POSTGRES_PASSWORD: titanbot
       POSTGRES_SSL: "false"
-      SCHEMA_VERSION: "1"
-      SCHEMA_VERSION_LABEL: "baseline-v1"
       BACKUP_RETENTION_DAYS: "7"
 
     steps:
@@ -43,7 +43,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version-file: .nvmrc
           cache: npm
 
       - name: Install PostgreSQL client tools

@@ -13,6 +13,12 @@ function getHighestRole(member) {
   return member?.roles?.highest ?? null;
 }
 
+/** Discord accepts 0 seconds to 7 days. Anything unreadable deletes nothing. */
+export function clampDeleteMessageSeconds(seconds) {
+  const whole = Math.trunc(Number(seconds));
+  return Number.isFinite(whole) ? Math.min(Math.max(whole, 0), 7 * 24 * 60 * 60) : 0;
+}
+
 export class ModerationService {
 
   static buildHierarchyMessage({ actor, actorRole, targetRole, targetLabel, action }) {
@@ -137,8 +143,9 @@ export class ModerationService {
     user,
     moderator,
     reason = 'No reason provided',
-    deleteDays = 0
+    deleteMessageSeconds: requestedDeleteSeconds = 0
   }) {
+    const deleteMessageSeconds = clampDeleteMessageSeconds(requestedDeleteSeconds);
     try {
       if (!guild || !user || !moderator) {
         throw new TitanBotError(
@@ -174,7 +181,7 @@ export class ModerationService {
         }
       }
 
-      await guild.members.ban(user.id, { reason });
+      await guild.members.ban(user.id, { reason, deleteMessageSeconds });
 
       const caseId = await logModerationAction({
         client: guild.client,
@@ -188,7 +195,7 @@ export class ModerationService {
             userId: user.id,
             moderatorId: moderator.id,
             permanent: true,
-            deleteDays
+            deleteMessageSeconds
           }
         }
       });

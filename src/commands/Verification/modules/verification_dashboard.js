@@ -18,9 +18,10 @@ import {
 import { InteractionHelper } from '../../../utils/interactionHelper.js';
 import { successEmbed } from '../../../utils/embeds.js';
 import { logger } from '../../../utils/logger.js';
-import { TitanBotError, ErrorTypes, replyUserError } from '../../../utils/errorHandler.js';
+import { TitanBotError, ErrorTypes, handleInteractionError, replyUserError } from '../../../utils/errorHandler.js';
 import { getGuildConfig, setGuildConfig } from '../../../services/config/guildConfig.js';
 import { getWelcomeConfig } from '../../../utils/database.js';
+import { getRoleGrantProblem } from '../../../utils/roleSafety.js';
 import { botHasPermission } from '../../../utils/permissionGuard.js';
 import {
     getVerificationPanelStatus,
@@ -526,22 +527,9 @@ async function handleRole(selectInteraction, rootInteraction, cfg, guildId, clie
     roleCollector.on('collect', async roleInteraction => {
         await roleInteraction.deferUpdate();
         const role = roleInteraction.roles.first();
-        const guild = rootInteraction.guild;
-        const botMember = guild.members.me;
-
-        if (role.id === guild.id || role.managed) {
-            await replyUserError(roleInteraction, {
-                type: ErrorTypes.VALIDATION,
-                message: 'Please choose a normal assignable role (not @everyone or a bot-managed role).',
-            });
-            return;
-        }
-
-        if (role.position >= botMember.roles.highest.position) {
-            await replyUserError(roleInteraction, {
-                type: ErrorTypes.PERMISSION,
-                message: 'The verified role must be below my highest role in the server role hierarchy.',
-            });
+        const problem = getRoleGrantProblem(role);
+        if (problem) {
+            await replyUserError(roleInteraction, { type: ErrorTypes.VALIDATION, message: problem });
             return;
         }
 
@@ -569,6 +557,7 @@ async function handleRole(selectInteraction, rootInteraction, cfg, guildId, clie
 }
 
 async function handleMessage(selectInteraction, rootInteraction, cfg, guildId, client) {
+    let submitted;
     try {
         const modal = new ModalBuilder()
             .setCustomId('verif_cfg_message')
@@ -588,7 +577,7 @@ async function handleMessage(selectInteraction, rootInteraction, cfg, guildId, c
 
         await selectInteraction.showModal(modal);
 
-        const submitted = await selectInteraction
+        submitted = await selectInteraction
             .awaitModalSubmit({
                 filter: i =>
                     i.customId === 'verif_cfg_message' && i.user.id === selectInteraction.user.id,
@@ -614,11 +603,12 @@ async function handleMessage(selectInteraction, rootInteraction, cfg, guildId, c
         await refreshDashboard(rootInteraction, cfg, guildId, client);
     } catch (error) {
         logger.error('Error in handleMessage:', error);
-        
+        await handleInteractionError(submitted || selectInteraction, error, { type: 'modal', handler: 'handleMessage' });
     }
 }
 
 async function handleButtonText(selectInteraction, rootInteraction, cfg, guildId, client) {
+    let submitted;
     try {
         const modal = new ModalBuilder()
             .setCustomId('verif_cfg_button_text')
@@ -638,7 +628,7 @@ async function handleButtonText(selectInteraction, rootInteraction, cfg, guildId
 
         await selectInteraction.showModal(modal);
 
-        const submitted = await selectInteraction
+        submitted = await selectInteraction
             .awaitModalSubmit({
                 filter: i =>
                     i.customId === 'verif_cfg_button_text' && i.user.id === selectInteraction.user.id,
@@ -664,6 +654,6 @@ async function handleButtonText(selectInteraction, rootInteraction, cfg, guildId
         await refreshDashboard(rootInteraction, cfg, guildId, client);
     } catch (error) {
         logger.error('Error in handleButtonText:', error);
-        
+        await handleInteractionError(submitted || selectInteraction, error, { type: 'modal', handler: 'handleButtonText' });
     }
 }

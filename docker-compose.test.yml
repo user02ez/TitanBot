@@ -1,0 +1,21 @@
+# Throwaway PostgreSQL for `npm run test:integration`.
+# Data lives in memory (tmpfs) and the port is only open on this machine.
+name: titanbot-test
+
+services:
+  test-db:
+    # Same major version as the production service in docker-compose.yml.
+    image: postgres:15-alpine@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1
+    environment:
+      POSTGRES_USER: titanbot_test
+      POSTGRES_PASSWORD: titanbot_test
+      POSTGRES_DB: titanbot_test
+    ports:
+      - "127.0.0.1:55432:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U titanbot_test -d titanbot_test"]
+      interval: 1s
+      timeout: 3s
+      retries: 60

@@ -7,6 +7,7 @@ import { validateAutoVerifyCriteria } from '../../../services/verificationServic
 import { logger } from '../../../utils/logger.js';
 import { InteractionHelper } from '../../../utils/interactionHelper.js';
 import { getWelcomeConfig } from '../../../utils/database.js';
+import { getRoleGrantProblem } from '../../../utils/roleSafety.js';
 import autoVerifyDashboard from './autoVerifyDashboard.js';
 
 const autoVerifyDefaults = botConfig.verification?.autoVerify || {};
@@ -125,21 +126,13 @@ async function handleSetup(interaction, guild, client) {
             );
         }
 
-        if (targetRole.id === guild.id || targetRole.managed) {
+        const problem = getRoleGrantProblem(targetRole);
+        if (problem) {
             throw createError(
-                'Invalid auto-verify role selected',
+                'Unsafe or unassignable role selected',
                 ErrorTypes.VALIDATION,
-                'Please choose a normal assignable role (not @everyone or an integration-managed role).',
-                { guildId: guild.id, roleId: targetRole.id, managed: targetRole.managed }
-            );
-        }
-
-        if (targetRole.position >= botMember.roles.highest.position) {
-            throw createError(
-                'Role hierarchy error for auto-verify setup',
-                ErrorTypes.PERMISSION,
-                'The selected auto-verify role must be below my highest role in the server role hierarchy.',
-                { guildId: guild.id, roleId: targetRole.id, rolePosition: targetRole.position, botRolePosition: botMember.roles.highest.position }
+                problem,
+                { guildId: guild.id, roleId: targetRole.id }
             );
         }
 

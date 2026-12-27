@@ -1,8 +1,10 @@
 // postgresDatabase.js
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import pg from 'pg';
 import { pgConfig, resolvePostgresPoolConfig } from '../config/database/postgres.js';
 import { logger } from './logger.js';
+import { createError, ErrorTypes, TitanBotError } from './errorHandler.js';
 import { assertAllowlistedIdentifier, quoteIdentifier } from './sqlIdentifiers.js';
 import {
     canonicalizeKey,
@@ -20,6 +22,12 @@ import {
     UPDATE_TIMESTAMP_FUNCTION,
     triggerDefinitions,
 } from './database/schema.js';
+
+// The schema uses TIMESTAMP without a time zone, so both sides must agree on one.
+// Without this, a bot running outside UTC stores local times that the database then
+// compares with its own clock, and giveaways end hours early or late.
+pg.defaults.parseInputDatesAsUTC = true;
+pg.types.setTypeParser(pg.types.builtins.TIMESTAMP, (value) => new Date(`${value.replace(' ', 'T')}Z`));
 
 function normalizeTimestampInput(value, fallback = new Date()) {
     if (value instanceof Date && !Number.isNaN(value.getTime())) {
@@ -41,8 +49,40 @@ function normalizeTimestampInput(value, fallback = new Date()) {
     return !Number.isNaN(parsedDate.getTime()) ? parsedDate : fallback;
 }
 
+export const DATABASE_UNAVAILABLE_MESSAGE =
+    'I could not reach my database, so this was not completed. Please try again in a few minutes.';
+
+/**
+ * Every database failure leaves this module as a typed DATABASE error, so callers
+ * can tell "no data" from "the read failed" and never mistake a lost write for a save.
+ */
+function toDatabaseError(error, operation) {
+    if (error instanceof TitanBotError) {
+        return error;
+    }
+
+    const wrapped = createError(
+        `Database ${operation} failed: ${error?.message || error}`,
+        ErrorTypes.DATABASE,
+        DATABASE_UNAVAILABLE_MESSAGE,
+        { operation, pgCode: error?.code },
+    );
+    wrapped.cause = error;
+    return wrapped;
+}
+
+function unsupportedKeyError(parsedKey, operation) {
+    return createError(
+        `No storage is defined for key ${parsedKey.fullKey} (type ${parsedKey.type})`,
+        ErrorTypes.DATABASE,
+        DATABASE_UNAVAILABLE_MESSAGE,
+        { operation, keyType: parsedKey.type },
+    );
+}
+
 class PostgreSQLDatabase {
     constructor() {
+        this.transactionStorage = new AsyncLocalStorage();
         this.pool = null;
         this.isConnected = false;
         this.connectionPromise = null;
@@ -58,7 +98,11 @@ class PostgreSQLDatabase {
         }
 
         this.connectionPromise = this._establishConnection();
-        return this.connectionPromise;
+        const connected = await this.connectionPromise;
+        if (!connected) {
+            this.connectionPromise = null;
+        }
+        return connected;
     }
 
     async _establishConnection() {
@@ -81,63 +125,9 @@ class PostgreSQLDatabase {
                 await client.query('SELECT NOW()');
                 client.release();
 
-                this.lastFailureReason = null;
-                this.lastFailureMessage = null;
-
-                this.isConnected = true;
-                logger.info('PostgreSQL Database initialized successfully');
-
-                if (pgConfig.features.autoCreateTables) {
-                    await this.createTables();
-
-                    try {
-                        const columnCheck = await this.pool.query(`
-                            SELECT column_name 
-                            FROM information_schema.columns 
-                            WHERE table_name = 'guilds' AND column_name = 'counters'
-                        `);
-
-                        if (columnCheck.rows.length === 0) {
-                            await this.pool.query(`
-                                ALTER TABLE ${pgConfig.tables.guilds} 
-                                ADD COLUMN counters JSONB DEFAULT '[]'
-                            `);
-                            logger.info('Added counters column to guilds table');
-                        }
-                    } catch (error) {
-                        logger.warn('Could not add counters column to guilds table:', error.message);
-                    }
-                }
-
-                if (pgConfig.migration.enabled) {
-                    const migrationCheck = await this.verifySchemaVersion();
-                    if (!migrationCheck.ok) {
-                        const shouldBootstrapSchema =
-                            migrationCheck.reason === 'MISSING_MIGRATION_VERSION'
-                            && pgConfig.features.autoMigrate;
-
-                        if (shouldBootstrapSchema) {
-                            await this.setSchemaVersion(
-                                pgConfig.migration.expectedVersion,
-                                pgConfig.migration.expectedLabel
-                            );
-                            logger.warn(
-                                `No schema version found. Bootstrapped schema ledger to version ${pgConfig.migration.expectedVersion} (${pgConfig.migration.expectedLabel}).`
-                            );
-                            await this.runStartupKeyMigration();
-                            return true;
-                        }
-
-                        const error = new Error(
-                            `Schema version check failed: expected ${migrationCheck.expectedVersion} but found ${migrationCheck.currentVersion === null ? 'none' : migrationCheck.currentVersion}`
-                        );
-                        error.code = 'SCHEMA_VERSION_MISMATCH';
-                        throw error;
-                    }
-                }
-
+                await this.prepareSchema();
                 await this.runStartupKeyMigration();
-                return true;
+                return this._markConnected();
             } catch (error) {
                 this.lastFailureReason = error.code || 'POSTGRES_CONNECTION_FAILED';
                 this.lastFailureMessage = error.message || 'Unknown PostgreSQL error';
@@ -173,6 +163,42 @@ class PostgreSQLDatabase {
 
         this.isConnected = false;
         return false;
+    }
+
+    /**
+     * With AUTO_MIGRATE on, bring an older database up to date. With it off, change
+     * nothing and refuse a database that `npm run migrate` has not upgraded. A database
+     * from a newer bot is always refused before anything is touched.
+     */
+    async prepareSchema() {
+        const { ok, currentVersion, expectedVersion } = await this.verifySchemaVersion();
+        const isNewer = currentVersion !== null && currentVersion > expectedVersion;
+
+        if (isNewer || (!ok && !pgConfig.features.autoMigrate)) {
+            const error = new Error(
+                `Schema version check failed: expected ${expectedVersion} but found ${currentVersion ?? 'none'}. `
+                + (isNewer ? 'This database was upgraded by a newer version of the bot.' : 'Run: npm run migrate')
+            );
+            error.code = 'SCHEMA_VERSION_MISMATCH';
+            throw error;
+        }
+
+        if (pgConfig.features.autoMigrate) {
+            await this.createTables();
+            if (!ok) {
+                await this.setSchemaVersion(pgConfig.migration.expectedVersion, pgConfig.migration.expectedLabel);
+                logger.warn(`Database schema upgraded from version ${currentVersion ?? 'none'} to ${expectedVersion}.`);
+            }
+        }
+    }
+
+    // Only called once the schema is usable, so isAvailable() never says yes too early.
+    _markConnected() {
+        this.lastFailureReason = null;
+        this.lastFailureMessage = null;
+        this.isConnected = true;
+        logger.info('PostgreSQL Database initialized successfully');
+        return true;
     }
 
     async runStartupKeyMigration() {
@@ -274,12 +300,9 @@ class PostgreSQLDatabase {
     }
 
     async createTables() {
+        // A missing table would break commands later, so let the failure stop startup.
         for (const table of tableStatements) {
-            try {
-                await this.pool.query(table);
-            } catch (error) {
-                logger.error('Error creating table:', error);
-            }
+            await this.pool.query(table);
         }
         
         logger.info('Database tables created/verified');
@@ -340,8 +363,111 @@ class PostgreSQLDatabase {
         }
     }
 
+    /**
+     * Run a statement on the current transaction if there is one, otherwise on the pool.
+     * Throws a typed DATABASE error on any failure.
+     */
+    async query(text, params) {
+        const transaction = this.transactionStorage.getStore();
+
+        try {
+            if (transaction && !transaction.finished) {
+                return await transaction.client.query(text, params);
+            }
+
+            if (!this.isAvailable()) {
+                throw new Error('PostgreSQL is not connected');
+            }
+
+            return await this.pool.query(text, params);
+        } catch (error) {
+            throw toDatabaseError(error, 'query');
+        }
+    }
+
+    /**
+     * Run fn atomically: every query made inside it commits together or not at all.
+     * Nested calls join the outer transaction. Pass lockKey to serialize a
+     * read-modify-write against other transactions that use the same key.
+     */
+    async transaction(fn, { lockKey = null } = {}) {
+        const lock = async () => {
+            if (lockKey) {
+                await this.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [lockKey]);
+            }
+        };
+
+        const current = this.transactionStorage.getStore();
+        if (current && !current.finished) {
+            await lock();
+            return fn();
+        }
+
+        if (!this.isAvailable()) {
+            throw toDatabaseError(new Error('PostgreSQL is not connected'), 'transaction');
+        }
+
+        let client;
+        try {
+            client = await this.pool.connect();
+        } catch (error) {
+            throw toDatabaseError(error, 'transaction');
+        }
+
+        const transaction = { client, finished: false };
+        let releaseError;
+        // The pool only listens for errors on idle connections. Without this, losing
+        // the database during a transaction would crash the whole process.
+        const onConnectionError = (error) => {
+            releaseError = error;
+            logger.error('PostgreSQL connection lost during a transaction:', error);
+        };
+        client.on('error', onConnectionError);
+
+        try {
+            return await this.transactionStorage.run(transaction, async () => {
+                await this.query('BEGIN');
+                await lock();
+                const result = await fn();
+                const commit = await this.query('COMMIT');
+                // PostgreSQL answers COMMIT with ROLLBACK when an earlier statement
+                // failed, which happens if fn swallowed a query error.
+                if (commit.command !== 'COMMIT') {
+                    throw toDatabaseError(new Error('transaction was rolled back'), 'commit');
+                }
+                return result;
+            });
+        } catch (error) {
+            try {
+                await client.query('ROLLBACK');
+            } catch (rollbackError) {
+                releaseError = rollbackError;
+            }
+            throw error;
+        } finally {
+            transaction.finished = true;
+            client.removeListener('error', onConnectionError);
+            client.release(releaseError);
+        }
+    }
+
+    /** Live check used by /health and /ready. Never throws and never hangs. */
+    async ping(timeoutMs = 3000) {
+        let timer;
+        try {
+            return await Promise.race([
+                this.query('SELECT 1').then(() => true, () => false),
+                new Promise((resolve) => {
+                    timer = setTimeout(resolve, timeoutMs, false);
+                }),
+            ]);
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
     async _getTempValue(key, defaultValue = null) {
-        const result = await this.pool.query(
+        const result = await this.query(
             `SELECT value FROM ${pgConfig.tables.temp_data} WHERE key = $1 AND (expires_at IS NULL OR expires_at > NOW())`,
             [key],
         );
@@ -370,659 +496,572 @@ class PostgreSQLDatabase {
     }
 
     async get(key, defaultValue = null) {
-        try {
-            if (!this.isAvailable()) {
-                logger.warn('PostgreSQL not available, returning default value');
-                return defaultValue;
-            }
+        const canonicalKey = canonicalizeKey(key);
+        const parsedKey = parseKey(canonicalKey);
 
-            const canonicalKey = canonicalizeKey(key);
-            const parsedKey = parseKey(canonicalKey);
-
-            if (parsedKey.type === 'temp' || isTempBackedType(parsedKey.type)) {
-                return await this._getWithLegacyFallback(parsedKey.fullKey, key, defaultValue);
-            }
-
-            if (parsedKey.type === 'cache') {
-                const result = await this.pool.query(
-                    `SELECT value FROM ${pgConfig.tables.cache_data} WHERE key = $1 AND (expires_at IS NULL OR expires_at > NOW())`,
-                    [parsedKey.fullKey],
-                );
-                return result.rows.length > 0 ? result.rows[0].value : defaultValue;
-            }
-
-            const structuredValue = await this.getStructuredData(parsedKey, defaultValue);
-            if (structuredValue !== defaultValue) {
-                return structuredValue;
-            }
-
-            if (canonicalKey !== key) {
-                const legacyParsed = parseKey(key);
-                if (legacyParsed.fullKey !== parsedKey.fullKey) {
-                    return await this.getStructuredData(legacyParsed, defaultValue);
-                }
-            }
-
-            return structuredValue;
-        } catch (error) {
-            logger.error(`Error getting value for key ${key}:`, error);
-            return defaultValue;
+        if (parsedKey.type === 'temp' || isTempBackedType(parsedKey.type)) {
+            return await this._getWithLegacyFallback(parsedKey.fullKey, key, defaultValue);
         }
+
+        if (parsedKey.type === 'cache') {
+            const result = await this.query(
+                `SELECT value FROM ${pgConfig.tables.cache_data} WHERE key = $1 AND (expires_at IS NULL OR expires_at > NOW())`,
+                [parsedKey.fullKey],
+            );
+            return result.rows.length > 0 ? result.rows[0].value : defaultValue;
+        }
+
+        const structuredValue = await this.getStructuredData(parsedKey, defaultValue);
+        if (structuredValue !== defaultValue) {
+            return structuredValue;
+        }
+
+        if (canonicalKey !== key) {
+            const legacyParsed = parseKey(key);
+            if (legacyParsed.fullKey !== parsedKey.fullKey) {
+                return await this.getStructuredData(legacyParsed, defaultValue);
+            }
+        }
+
+        return structuredValue;
     }
 
     async set(key, value, ttl = null) {
-        try {
-            if (!this.isAvailable()) {
-                logger.warn('PostgreSQL not available, cannot set value');
-                return false;
-            }
+        const canonicalKey = canonicalizeKey(key);
+        const parsedKey = parseKey(canonicalKey);
+        const expiresAt = ttl ? new Date(Date.now() + ttl * 1000) : null;
+        const jsonValue = JSON.stringify(value ?? null);
 
-            const canonicalKey = canonicalizeKey(key);
-            const parsedKey = parseKey(canonicalKey);
-            const expiresAt = ttl ? new Date(Date.now() + ttl * 1000) : null;
-            const jsonValue = JSON.stringify(value ?? null);
-
-            if (parsedKey.type === 'temp' || isTempBackedType(parsedKey.type)) {
-                await this.pool.query(
-                    `INSERT INTO ${pgConfig.tables.temp_data} (key, value, expires_at)
-                     VALUES ($1, $2, $3)
-                     ON CONFLICT (key) DO UPDATE SET value = $2, expires_at = $3`,
-                    [parsedKey.fullKey, jsonValue, expiresAt],
-                );
-                return true;
-            }
-
-            if (parsedKey.type === 'cache') {
-                await this.pool.query(
-                    `INSERT INTO ${pgConfig.tables.cache_data} (key, value, expires_at)
-                     VALUES ($1, $2, $3)
-                     ON CONFLICT (key) DO UPDATE SET value = $2, expires_at = $3`,
-                    [parsedKey.fullKey, jsonValue, expiresAt],
-                );
-                return true;
-            }
-
-            return await this.setStructuredData(parsedKey, value, ttl);
-        } catch (error) {
-            logger.error(`Error setting value for key ${key}:`, error);
-            return false;
+        if (parsedKey.type === 'temp' || isTempBackedType(parsedKey.type)) {
+            await this.query(
+                `INSERT INTO ${pgConfig.tables.temp_data} (key, value, expires_at)
+                 VALUES ($1, $2, $3)
+                 ON CONFLICT (key) DO UPDATE SET value = $2, expires_at = $3`,
+                [parsedKey.fullKey, jsonValue, expiresAt],
+            );
+            return true;
         }
+
+        if (parsedKey.type === 'cache') {
+            await this.query(
+                `INSERT INTO ${pgConfig.tables.cache_data} (key, value, expires_at)
+                 VALUES ($1, $2, $3)
+                 ON CONFLICT (key) DO UPDATE SET value = $2, expires_at = $3`,
+                [parsedKey.fullKey, jsonValue, expiresAt],
+            );
+            return true;
+        }
+
+        return await this.transaction(() => this.setStructuredData(parsedKey, value, ttl));
     }
 
     async delete(key) {
-        try {
-            if (!this.isAvailable()) {
-                logger.warn('PostgreSQL not available, cannot delete key');
-                return false;
-            }
+        return await this.transaction(() => this._deleteKey(key));
+    }
 
-            const canonicalKey = canonicalizeKey(key);
-            const parsedKey = parseKey(canonicalKey);
-            let deleted = false;
+    async _deleteKey(key) {
+        const canonicalKey = canonicalizeKey(key);
+        const parsedKey = parseKey(canonicalKey);
+        let deleted = false;
 
-            if (parsedKey.type === 'temp' || isTempBackedType(parsedKey.type)) {
-                await this.pool.query(`DELETE FROM ${pgConfig.tables.temp_data} WHERE key = $1`, [parsedKey.fullKey]);
-                deleted = true;
-            } else if (parsedKey.type === 'cache') {
-                await this.pool.query(`DELETE FROM ${pgConfig.tables.cache_data} WHERE key = $1`, [parsedKey.fullKey]);
-                deleted = true;
-            } else {
-                deleted = await this.deleteStructuredData(parsedKey);
-            }
-
-            for (const legacyKey of getLegacyVariantsForCanonical(canonicalKey)) {
-                await this.pool.query(`DELETE FROM ${pgConfig.tables.temp_data} WHERE key = $1`, [legacyKey]);
-            }
-
-            if (key !== canonicalKey) {
-                await this.pool.query(`DELETE FROM ${pgConfig.tables.temp_data} WHERE key = $1`, [key]);
-            }
-
-            return deleted;
-        } catch (error) {
-            logger.error(`Error deleting key ${key}:`, error);
-            return false;
+        if (parsedKey.type === 'temp' || isTempBackedType(parsedKey.type)) {
+            await this.query(`DELETE FROM ${pgConfig.tables.temp_data} WHERE key = $1`, [parsedKey.fullKey]);
+            deleted = true;
+        } else if (parsedKey.type === 'cache') {
+            await this.query(`DELETE FROM ${pgConfig.tables.cache_data} WHERE key = $1`, [parsedKey.fullKey]);
+            deleted = true;
+        } else {
+            deleted = await this.deleteStructuredData(parsedKey);
         }
+
+        for (const legacyKey of getLegacyVariantsForCanonical(canonicalKey)) {
+            await this.query(`DELETE FROM ${pgConfig.tables.temp_data} WHERE key = $1`, [legacyKey]);
+        }
+
+        if (key !== canonicalKey) {
+            await this.query(`DELETE FROM ${pgConfig.tables.temp_data} WHERE key = $1`, [key]);
+        }
+
+        return deleted;
     }
 
     async list(prefix) {
-        try {
-            if (!this.isAvailable()) {
-                logger.warn('PostgreSQL not available, returning empty list');
-                return [];
-            }
+        const keys = new Set();
+        const plan = getStructuredListPlan(prefix, pgConfig.tables);
+        const tempPrefixes = plan.tempPrefixes ?? [prefix];
 
-            const keys = new Set();
-            const plan = getStructuredListPlan(prefix, pgConfig.tables);
-            const tempPrefixes = plan.tempPrefixes ?? [prefix];
-
-            for (const tempPrefix of tempPrefixes) {
-                const tempResult = await this.pool.query(
-                    `SELECT key FROM ${pgConfig.tables.temp_data} WHERE key LIKE $1 AND (expires_at IS NULL OR expires_at > NOW())`,
-                    [`${tempPrefix}%`],
-                );
-                for (const row of tempResult.rows) {
-                    keys.add(canonicalizeKey(row.key));
-                }
-            }
-
-            const cacheResult = await this.pool.query(
-                `SELECT key FROM ${pgConfig.tables.cache_data} WHERE key LIKE $1 AND (expires_at IS NULL OR expires_at > NOW())`,
-                [`${prefix}%`],
+        for (const tempPrefix of tempPrefixes) {
+            const tempResult = await this.query(
+                `SELECT key FROM ${pgConfig.tables.temp_data} WHERE key LIKE $1 AND (expires_at IS NULL OR expires_at > NOW())`,
+                [`${tempPrefix}%`],
             );
-            for (const row of cacheResult.rows) {
-                keys.add(row.key);
+            for (const row of tempResult.rows) {
+                keys.add(canonicalizeKey(row.key));
             }
-
-            for (const query of plan.queries) {
-                const result = await this.pool.query(query.sql, query.params);
-                for (const row of result.rows) {
-                    keys.add(query.mapKey(row));
-                }
-            }
-
-            for (const staticKey of plan.staticKeys ?? []) {
-                if (!staticKey.startsWith(prefix)) continue;
-                if (await this.exists(staticKey)) {
-                    keys.add(staticKey);
-                }
-            }
-
-            return [...keys];
-        } catch (error) {
-            logger.error(`Error listing keys with prefix ${prefix}:`, error);
-            return [];
         }
+
+        const cacheResult = await this.query(
+            `SELECT key FROM ${pgConfig.tables.cache_data} WHERE key LIKE $1 AND (expires_at IS NULL OR expires_at > NOW())`,
+            [`${prefix}%`],
+        );
+        for (const row of cacheResult.rows) {
+            keys.add(row.key);
+        }
+
+        for (const query of plan.queries) {
+            const result = await this.query(query.sql, query.params);
+            for (const row of result.rows) {
+                keys.add(query.mapKey(row));
+            }
+        }
+
+        for (const staticKey of plan.staticKeys ?? []) {
+            if (!staticKey.startsWith(prefix)) continue;
+            if (await this.exists(staticKey)) {
+                keys.add(staticKey);
+            }
+        }
+
+        return [...keys];
     }
 
     async insertVerificationAudit(record) {
-        try {
-            if (!this.isAvailable()) {
-                return false;
-            }
+        const {
+            guildId,
+            userId,
+            action,
+            source = null,
+            moderatorId = null,
+            metadata = {},
+            createdAt = new Date()
+        } = record;
 
-            const {
-                guildId,
-                userId,
-                action,
-                source = null,
-                moderatorId = null,
-                metadata = {},
-                createdAt = new Date()
-            } = record;
+        const timestamp = createdAt instanceof Date ? createdAt : new Date(createdAt);
 
-            const timestamp = createdAt instanceof Date ? createdAt : new Date(createdAt);
+        await this.query(
+            `INSERT INTO ${pgConfig.tables.verification_audit} (guild_id, user_id, action, source, moderator_id, metadata, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+            [guildId, userId, action, source, moderatorId, metadata, timestamp]
+        );
 
-            await this.pool.query(
-                `INSERT INTO ${pgConfig.tables.verification_audit} (guild_id, user_id, action, source, moderator_id, metadata, created_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-                [guildId, userId, action, source, moderatorId, metadata, timestamp]
-            );
-
-            return true;
-        } catch (error) {
-            logger.error('Error inserting verification audit:', error);
-            return false;
-        }
+        return true;
     }
 
     async exists(key) {
-        try {
-            if (!this.isAvailable()) {
-                return false;
-            }
-
-            const value = await this.get(key);
-            return value !== null;
-        } catch (error) {
-            logger.error(`Error checking if key exists ${key}:`, error);
-            return false;
-        }
+        const value = await this.get(key);
+        return value !== null;
     }
 
     async increment(key, amount = 1) {
-        try {
-            if (!this.isAvailable()) {
-                return amount;
-            }
-
+        return await this.transaction(async () => {
             const currentValue = await this.get(key, 0);
             const newValue = (typeof currentValue === 'number' ? currentValue : 0) + amount;
             await this.set(key, newValue);
             return newValue;
-        } catch (error) {
-            logger.error(`Error incrementing key ${key}:`, error);
-            return amount;
-        }
+        }, { lockKey: canonicalizeKey(key) });
     }
 
     async decrement(key, amount = 1) {
-        try {
-            if (!this.isAvailable()) {
-                return -amount;
-            }
-
-            const currentValue = await this.get(key, 0);
-            const newValue = (typeof currentValue === 'number' ? currentValue : 0) - amount;
-            await this.set(key, newValue);
-            return newValue;
-        } catch (error) {
-            logger.error(`Error decrementing key ${key}:`, error);
-            return -amount;
-        }
+        return await this.increment(key, -amount);
     }
 
     async getStructuredData(parsedKey, defaultValue) {
-        try {
-            switch (parsedKey.type) {
-                case 'guild_config':
-                    const guildResult = await this.pool.query(
-                        `SELECT config FROM ${pgConfig.tables.guilds} WHERE id = $1`,
-                        [parsedKey.guildId]
-                    );
-                    return guildResult.rows.length > 0 ? guildResult.rows[0].config : defaultValue;
-                
-                case 'guild_birthdays':
-                    const birthdayResult = await this.pool.query(
-                        `SELECT user_id, month, day FROM ${pgConfig.tables.birthdays} WHERE guild_id = $1`,
-                        [parsedKey.guildId]
-                    );
-                    const birthdays = {};
-                    birthdayResult.rows.forEach(row => {
-                        birthdays[row.user_id] = { month: row.month, day: row.day };
-                    });
-                    return birthdays;
-                
-                case 'guild_giveaways':
-                    const giveawayResult = await this.pool.query(
-                        `SELECT data FROM ${pgConfig.tables.giveaways} WHERE guild_id = $1`,
-                        [parsedKey.guildId]
-                    );
-                    return giveawayResult.rows.map(row => row.data);
-                
-                case 'welcome_config':
-                    const welcomeResult = await this.pool.query(
-                        `SELECT config FROM ${pgConfig.tables.welcome_configs} WHERE guild_id = $1`,
-                        [parsedKey.guildId]
-                    );
-                    return welcomeResult.rows.length > 0 ? welcomeResult.rows[0].config : defaultValue;
-                
-                case 'leveling_config':
-                    const levelingConfigResult = await this.pool.query(
-                        `SELECT config FROM ${pgConfig.tables.leveling_configs} WHERE guild_id = $1`,
-                        [parsedKey.guildId]
-                    );
-                    return levelingConfigResult.rows.length > 0 ? levelingConfigResult.rows[0].config : defaultValue;
-                
-                case 'user_level': {
-                    const userLevelResult = await this.pool.query(
-                        `SELECT xp, level, total_xp, last_message, rank FROM ${pgConfig.tables.user_levels} WHERE guild_id = $1 AND user_id = $2`,
-                        [parsedKey.guildId, parsedKey.userId]
-                    );
-                    if (userLevelResult.rows.length === 0) return defaultValue;
-                    // Map snake_case columns to the camelCase shape consumers expect
-                    const levelRow = userLevelResult.rows[0];
-                    return {
-                        xp: Number(levelRow.xp) || 0,
-                        level: Number(levelRow.level) || 0,
-                        totalXp: Number(levelRow.total_xp) || 0,
-                        lastMessage: Number(levelRow.last_message) || 0,
-                        rank: Number(levelRow.rank) || 0,
-                    };
-                }
-                
-                case 'economy': {
-                    const economyResult = await this.pool.query(
-                        `SELECT balance, bank, data FROM ${pgConfig.tables.economy} WHERE guild_id = $1 AND user_id = $2`,
-                        [parsedKey.guildId, parsedKey.userId]
-                    );
-                    if (economyResult.rows.length === 0) return defaultValue;
-                    const row = economyResult.rows[0];
+        switch (parsedKey.type) {
+            case 'guild_config':
+                const guildResult = await this.query(
+                    `SELECT config FROM ${pgConfig.tables.guilds} WHERE id = $1`,
+                    [parsedKey.guildId]
+                );
+                return guildResult.rows.length > 0 ? guildResult.rows[0].config : defaultValue;
 
-                    if (row.data && typeof row.data === 'object' && Object.keys(row.data).length > 0) {
-                        return row.data;
-                    }
-                    return { wallet: row.balance ?? 0, bank: row.bank ?? 0 };
-                }
-                
-                case 'afk_status': {
-                    const afkResult = await this.pool.query(
-                        `SELECT reason, status_at, expires_at FROM ${pgConfig.tables.afk_status} WHERE guild_id = $1 AND user_id = $2`,
-                        [parsedKey.guildId, parsedKey.userId],
-                    );
-                    if (afkResult.rows.length === 0) return defaultValue;
-                    const row = afkResult.rows[0];
-                    return {
-                        reason: row.reason,
-                        setAt: row.status_at,
-                        expiresAt: row.expires_at,
-                    };
-                }
-                
-                case 'ticket':
-                    const ticketResult = await this.pool.query(
-                        `SELECT data FROM ${pgConfig.tables.tickets} WHERE guild_id = $1 AND channel_id = $2`,
-                        [parsedKey.guildId, parsedKey.channelId]
-                    );
-                    return ticketResult.rows.length > 0 ? ticketResult.rows[0].data : defaultValue;
-                
-                case 'counters':
-                    const counterResult = await this.pool.query(
-                        `SELECT counters FROM ${pgConfig.tables.guilds} WHERE id = $1`,
-                        [parsedKey.guildId]
-                    );
-                    return counterResult.rows.length > 0 ? counterResult.rows[0].counters : defaultValue;
-                
-                default:
-                    return defaultValue;
+            case 'guild_birthdays':
+                const birthdayResult = await this.query(
+                    `SELECT user_id, month, day FROM ${pgConfig.tables.birthdays} WHERE guild_id = $1`,
+                    [parsedKey.guildId]
+                );
+                const birthdays = {};
+                birthdayResult.rows.forEach(row => {
+                    birthdays[row.user_id] = { month: row.month, day: row.day };
+                });
+                return birthdays;
+
+            case 'guild_giveaways':
+                const giveawayResult = await this.query(
+                    `SELECT data FROM ${pgConfig.tables.giveaways} WHERE guild_id = $1`,
+                    [parsedKey.guildId]
+                );
+                return giveawayResult.rows.map(row => row.data);
+
+            case 'welcome_config':
+                const welcomeResult = await this.query(
+                    `SELECT config FROM ${pgConfig.tables.welcome_configs} WHERE guild_id = $1`,
+                    [parsedKey.guildId]
+                );
+                return welcomeResult.rows.length > 0 ? welcomeResult.rows[0].config : defaultValue;
+
+            case 'leveling_config':
+                const levelingConfigResult = await this.query(
+                    `SELECT config FROM ${pgConfig.tables.leveling_configs} WHERE guild_id = $1`,
+                    [parsedKey.guildId]
+                );
+                return levelingConfigResult.rows.length > 0 ? levelingConfigResult.rows[0].config : defaultValue;
+
+            case 'user_level': {
+                const userLevelResult = await this.query(
+                    `SELECT xp, level, total_xp, last_message, rank FROM ${pgConfig.tables.user_levels} WHERE guild_id = $1 AND user_id = $2`,
+                    [parsedKey.guildId, parsedKey.userId]
+                );
+                if (userLevelResult.rows.length === 0) return defaultValue;
+                // Map snake_case columns to the camelCase shape consumers expect
+                const levelRow = userLevelResult.rows[0];
+                return {
+                    xp: Number(levelRow.xp) || 0,
+                    level: Number(levelRow.level) || 0,
+                    totalXp: Number(levelRow.total_xp) || 0,
+                    lastMessage: Number(levelRow.last_message) || 0,
+                    rank: Number(levelRow.rank) || 0,
+                };
             }
-        } catch (error) {
-            logger.error(`Error getting structured data for ${parsedKey.fullKey}:`, error);
-            return defaultValue;
+
+            case 'economy': {
+                const economyResult = await this.query(
+                    `SELECT balance, bank, data FROM ${pgConfig.tables.economy} WHERE guild_id = $1 AND user_id = $2`,
+                    [parsedKey.guildId, parsedKey.userId]
+                );
+                if (economyResult.rows.length === 0) return defaultValue;
+                const row = economyResult.rows[0];
+
+                if (row.data && typeof row.data === 'object' && Object.keys(row.data).length > 0) {
+                    return row.data;
+                }
+                return { wallet: row.balance ?? 0, bank: row.bank ?? 0 };
+            }
+
+            case 'afk_status': {
+                const afkResult = await this.query(
+                    `SELECT reason, status_at, expires_at FROM ${pgConfig.tables.afk_status} WHERE guild_id = $1 AND user_id = $2`,
+                    [parsedKey.guildId, parsedKey.userId],
+                );
+                if (afkResult.rows.length === 0) return defaultValue;
+                const row = afkResult.rows[0];
+                return {
+                    reason: row.reason,
+                    setAt: row.status_at,
+                    expiresAt: row.expires_at,
+                };
+            }
+
+            case 'ticket':
+                const ticketResult = await this.query(
+                    `SELECT data FROM ${pgConfig.tables.tickets} WHERE guild_id = $1 AND channel_id = $2`,
+                    [parsedKey.guildId, parsedKey.channelId]
+                );
+                return ticketResult.rows.length > 0 ? ticketResult.rows[0].data : defaultValue;
+
+            case 'counters':
+                const counterResult = await this.query(
+                    `SELECT counters FROM ${pgConfig.tables.guilds} WHERE id = $1`,
+                    [parsedKey.guildId]
+                );
+                return counterResult.rows.length > 0 ? counterResult.rows[0].counters : defaultValue;
+
+            default:
+                throw unsupportedKeyError(parsedKey, 'read');
         }
     }
 
     async setStructuredData(parsedKey, value, ttl) {
-        try {
-            switch (parsedKey.type) {
-                case 'guild_config':
-                    await this.pool.query(
-                        `INSERT INTO ${pgConfig.tables.guilds} (id, config, updated_at) 
-                         VALUES ($1, $2, CURRENT_TIMESTAMP) 
-                         ON CONFLICT (id) DO UPDATE SET config = $2, updated_at = CURRENT_TIMESTAMP`,
-                        [parsedKey.guildId, value]
-                    );
-                    return true;
-                
-                case 'guild_birthdays':
-                    await this.pool.query(
-                        `INSERT INTO ${pgConfig.tables.guilds} (id, created_at) 
-                         VALUES ($1, CURRENT_TIMESTAMP) 
-                         ON CONFLICT (id) DO NOTHING`,
-                        [parsedKey.guildId]
-                    );
-                    
-                    await this.pool.query(`DELETE FROM ${pgConfig.tables.birthdays} WHERE guild_id = $1`, [parsedKey.guildId]);
-                    
-                    for (const [userId, birthday] of Object.entries(value)) {
-                        await this.pool.query(
-                            `INSERT INTO ${pgConfig.tables.users} (id, created_at) 
-                             VALUES ($1, CURRENT_TIMESTAMP) 
-                             ON CONFLICT (id) DO NOTHING`,
-                            [userId]
-                        );
-                        
-                        await this.pool.query(
-                            `INSERT INTO ${pgConfig.tables.birthdays} (guild_id, user_id, month, day) 
-                             VALUES ($1, $2, $3, $4)`,
-                            [parsedKey.guildId, userId, birthday.month, birthday.day]
-                        );
-                    }
-                    return true;
-                
-                case 'guild_giveaways':
-                    await this.pool.query(
-                        `INSERT INTO ${pgConfig.tables.guilds} (id, created_at) 
-                         VALUES ($1, CURRENT_TIMESTAMP) 
-                         ON CONFLICT (id) DO NOTHING`,
-                        [parsedKey.guildId]
-                    );
-                    
-                    await this.pool.query(`DELETE FROM ${pgConfig.tables.giveaways} WHERE guild_id = $1`, [parsedKey.guildId]);
+        switch (parsedKey.type) {
+            case 'guild_config':
+                await this.query(
+                    `INSERT INTO ${pgConfig.tables.guilds} (id, config, updated_at)
+                     VALUES ($1, $2, CURRENT_TIMESTAMP)
+                     ON CONFLICT (id) DO UPDATE SET config = $2, updated_at = CURRENT_TIMESTAMP`,
+                    [parsedKey.guildId, value]
+                );
+                return true;
 
-                    const giveaways = Array.isArray(value)
-                        ? value
-                        : (value && typeof value === 'object' ? Object.values(value) : []);
-
-                    for (const giveaway of giveaways) {
-                        if (!giveaway?.messageId) {
-                            continue;
-                        }
-                        await this.pool.query(
-                            `INSERT INTO ${pgConfig.tables.giveaways} (guild_id, message_id, data, ends_at) 
-                             VALUES ($1, $2, $3, $4)`,
-                            [parsedKey.guildId, giveaway.messageId, giveaway, giveaway.endsAt ? new Date(giveaway.endsAt) : null]
-                        );
-                    }
-                    return true;
+            case 'guild_birthdays':
+                await this.query(
+                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at)
+                     VALUES ($1, CURRENT_TIMESTAMP)
+                     ON CONFLICT (id) DO NOTHING`,
+                    [parsedKey.guildId]
+                );
                 
-                case 'welcome_config':
-                    await this.pool.query(
-                        `INSERT INTO ${pgConfig.tables.guilds} (id, created_at) 
-                         VALUES ($1, CURRENT_TIMESTAMP) 
-                         ON CONFLICT (id) DO NOTHING`,
-                        [parsedKey.guildId]
-                    );
-                    
-                    await this.pool.query(
-                        `INSERT INTO ${pgConfig.tables.welcome_configs} (guild_id, config, updated_at) 
-                         VALUES ($1, $2, CURRENT_TIMESTAMP) 
-                         ON CONFLICT (guild_id) DO UPDATE SET config = $2, updated_at = CURRENT_TIMESTAMP`,
-                        [parsedKey.guildId, value]
-                    );
-                    return true;
+                await this.query(`DELETE FROM ${pgConfig.tables.birthdays} WHERE guild_id = $1`, [parsedKey.guildId]);
                 
-                case 'leveling_config':
-                    await this.pool.query(
-                        `INSERT INTO ${pgConfig.tables.guilds} (id, created_at) 
-                         VALUES ($1, CURRENT_TIMESTAMP) 
-                         ON CONFLICT (id) DO NOTHING`,
-                        [parsedKey.guildId]
-                    );
-                    
-                    await this.pool.query(
-                        `INSERT INTO ${pgConfig.tables.leveling_configs} (guild_id, config, updated_at) 
-                         VALUES ($1, $2, CURRENT_TIMESTAMP) 
-                         ON CONFLICT (guild_id) DO UPDATE SET config = $2, updated_at = CURRENT_TIMESTAMP`,
-                        [parsedKey.guildId, value]
-                    );
-                    return true;
-                
-                case 'user_level':
-                    await this.pool.query(
-                        `INSERT INTO ${pgConfig.tables.guilds} (id, created_at) 
-                         VALUES ($1, CURRENT_TIMESTAMP) 
-                         ON CONFLICT (id) DO NOTHING`,
-                        [parsedKey.guildId]
-                    );
-                    
-                    await this.pool.query(
+                for (const [userId, birthday] of Object.entries(value)) {
+                    await this.query(
                         `INSERT INTO ${pgConfig.tables.users} (id, created_at) 
                          VALUES ($1, CURRENT_TIMESTAMP) 
                          ON CONFLICT (id) DO NOTHING`,
-                        [parsedKey.userId]
+                        [userId]
                     );
+                    
+                    await this.query(
+                        `INSERT INTO ${pgConfig.tables.birthdays} (guild_id, user_id, month, day)
+                         VALUES ($1, $2, $3, $4)`,
+                        [parsedKey.guildId, userId, birthday.month, birthday.day]
+                    );
+                }
+                return true;
 
-                    const lastMessageValue = value?.lastMessage ?? value?.last_message;
-                    const normalizedLastMessage = normalizeTimestampInput(lastMessageValue, new Date());
-                    
-                    await this.pool.query(
-                        `INSERT INTO ${pgConfig.tables.user_levels} (guild_id, user_id, xp, level, total_xp, last_message, rank, updated_at) 
-                         VALUES ($1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP) 
-                         ON CONFLICT (guild_id, user_id) DO UPDATE SET 
-                         xp = $3, level = $4, total_xp = $5, last_message = $6, rank = $7, updated_at = CURRENT_TIMESTAMP`,
-                        [parsedKey.guildId, parsedKey.userId, value.xp || 0, value.level || 0, value.totalXp || 0, normalizedLastMessage, value.rank || 0]
-                    );
-                    return true;
+            case 'guild_giveaways':
+                await this.query(
+                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at)
+                     VALUES ($1, CURRENT_TIMESTAMP)
+                     ON CONFLICT (id) DO NOTHING`,
+                    [parsedKey.guildId]
+                );
                 
-                case 'economy':
-                    await this.pool.query(
-                        `INSERT INTO ${pgConfig.tables.guilds} (id, created_at) 
-                         VALUES ($1, CURRENT_TIMESTAMP) 
-                         ON CONFLICT (id) DO NOTHING`,
-                        [parsedKey.guildId]
-                    );
-                    
-                    await this.pool.query(
-                        `INSERT INTO ${pgConfig.tables.users} (id, created_at) 
-                         VALUES ($1, CURRENT_TIMESTAMP) 
-                         ON CONFLICT (id) DO NOTHING`,
-                        [parsedKey.userId]
-                    );
-                    
-                    await this.pool.query(
-                        `INSERT INTO ${pgConfig.tables.economy} (guild_id, user_id, balance, bank, data, updated_at) 
-                         VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP) 
-                         ON CONFLICT (guild_id, user_id) DO UPDATE SET 
-                         balance = $3, bank = $4, data = $5, updated_at = CURRENT_TIMESTAMP`,
-                        [parsedKey.guildId, parsedKey.userId, value.wallet ?? value.balance ?? 0, value.bank ?? 0, value]
-                    );
-                    return true;
-                
-                case 'afk_status':
-                    await this.pool.query(
-                        `INSERT INTO ${pgConfig.tables.guilds} (id, created_at) 
-                         VALUES ($1, CURRENT_TIMESTAMP) 
-                         ON CONFLICT (id) DO NOTHING`,
-                        [parsedKey.guildId]
-                    );
-                    
-                    await this.pool.query(
-                        `INSERT INTO ${pgConfig.tables.users} (id, created_at) 
-                         VALUES ($1, CURRENT_TIMESTAMP) 
-                         ON CONFLICT (id) DO NOTHING`,
-                        [parsedKey.userId]
-                    );
-                    
-                    await this.pool.query(
-                        `INSERT INTO ${pgConfig.tables.afk_status} (guild_id, user_id, reason, expires_at) 
-                         VALUES ($1, $2, $3, $4) 
-                         ON CONFLICT (guild_id, user_id) DO UPDATE SET 
-                         reason = $3, expires_at = $4, status_at = CURRENT_TIMESTAMP`,
-                        [parsedKey.guildId, parsedKey.userId, value.reason, (value.expiresAt ?? value.expires_at) ? new Date(value.expiresAt ?? value.expires_at) : null]
-                    );
-                    return true;
-                
-                case 'ticket':
-                    await this.pool.query(
-                        `INSERT INTO ${pgConfig.tables.guilds} (id, created_at) 
-                         VALUES ($1, CURRENT_TIMESTAMP) 
-                         ON CONFLICT (id) DO NOTHING`,
-                        [parsedKey.guildId]
-                    );
-                    
-                    await this.pool.query(
-                        `INSERT INTO ${pgConfig.tables.tickets} (guild_id, channel_id, data, expires_at) 
-                         VALUES ($1, $2, $3, $4) 
-                         ON CONFLICT (channel_id) DO UPDATE SET 
-                         data = $3, expires_at = $4, updated_at = CURRENT_TIMESTAMP`,
-                        [parsedKey.guildId, parsedKey.channelId, value, ttl ? new Date(Date.now() + ttl * 1000) : null]
-                    );
-                    return true;
-                
-                case 'counters':
-                    await this.pool.query(
-                        `INSERT INTO ${pgConfig.tables.guilds} (id, created_at) 
-                         VALUES ($1, CURRENT_TIMESTAMP) 
-                         ON CONFLICT (id) DO NOTHING`,
-                        [parsedKey.guildId]
-                    );
-                    
-                    const columnCheck = await this.pool.query(`
-                        SELECT column_name 
-                        FROM information_schema.columns 
-                        WHERE table_name = '${pgConfig.tables.guilds}' AND column_name = 'counters'
-                    `);
-                    
-                    if (columnCheck.rows.length === 0) {
-                        logger.warn('Counters column does not exist, attempting to add it...');
-                        try {
-                            await this.pool.query(`
-                                ALTER TABLE ${pgConfig.tables.guilds} 
-                                ADD COLUMN counters JSONB DEFAULT '[]'
-                            `);
-                            logger.info('Added counters column to guilds table');
-                        } catch (alterError) {
-                            logger.error('Failed to add counters column:', alterError);
-                            throw new Error(`Counters column missing and could not be created: ${alterError.message}`);
-                        }
+                await this.query(`DELETE FROM ${pgConfig.tables.giveaways} WHERE guild_id = $1`, [parsedKey.guildId]);
+
+                const giveaways = Array.isArray(value)
+                    ? value
+                    : (value && typeof value === 'object' ? Object.values(value) : []);
+
+                for (const giveaway of giveaways) {
+                    if (!giveaway?.messageId) {
+                        continue;
                     }
-                    
-                    logger.debug('Saving counter data to PostgreSQL', { type: typeof value, isArray: Array.isArray(value) });
+                    await this.query(
+                        `INSERT INTO ${pgConfig.tables.giveaways} (guild_id, message_id, data, ends_at)
+                         VALUES ($1, $2, $3, $4)`,
+                        [parsedKey.guildId, giveaway.messageId, giveaway, giveaway.endsAt ? new Date(giveaway.endsAt) : null]
+                    );
+                }
+                return true;
 
-                    const normalizedCounters = Array.isArray(value) ? value : [];
-                    const jsonString = JSON.stringify(normalizedCounters);
+            case 'welcome_config':
+                await this.query(
+                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at)
+                     VALUES ($1, CURRENT_TIMESTAMP)
+                     ON CONFLICT (id) DO NOTHING`,
+                    [parsedKey.guildId]
+                );
+                
+                await this.query(
+                    `INSERT INTO ${pgConfig.tables.welcome_configs} (guild_id, config, updated_at)
+                     VALUES ($1, $2, CURRENT_TIMESTAMP)
+                     ON CONFLICT (guild_id) DO UPDATE SET config = $2, updated_at = CURRENT_TIMESTAMP`,
+                    [parsedKey.guildId, value]
+                );
+                return true;
 
+            case 'leveling_config':
+                await this.query(
+                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at)
+                     VALUES ($1, CURRENT_TIMESTAMP)
+                     ON CONFLICT (id) DO NOTHING`,
+                    [parsedKey.guildId]
+                );
+
+                await this.query(
+                    `INSERT INTO ${pgConfig.tables.leveling_configs} (guild_id, config, updated_at)
+                     VALUES ($1, $2, CURRENT_TIMESTAMP)
+                     ON CONFLICT (guild_id) DO UPDATE SET config = $2, updated_at = CURRENT_TIMESTAMP`,
+                    [parsedKey.guildId, value]
+                );
+                return true;
+
+            case 'user_level':
+                await this.query(
+                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at)
+                     VALUES ($1, CURRENT_TIMESTAMP)
+                     ON CONFLICT (id) DO NOTHING`,
+                    [parsedKey.guildId]
+                );
+                
+                await this.query(
+                    `INSERT INTO ${pgConfig.tables.users} (id, created_at)
+                     VALUES ($1, CURRENT_TIMESTAMP)
+                     ON CONFLICT (id) DO NOTHING`,
+                    [parsedKey.userId]
+                );
+
+                const lastMessageValue = value?.lastMessage ?? value?.last_message;
+                const normalizedLastMessage = normalizeTimestampInput(lastMessageValue, new Date());
+                
+                await this.query(
+                    `INSERT INTO ${pgConfig.tables.user_levels} (guild_id, user_id, xp, level, total_xp, last_message, rank, updated_at)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP)
+                     ON CONFLICT (guild_id, user_id) DO UPDATE SET
+                     xp = $3, level = $4, total_xp = $5, last_message = $6, rank = $7, left_at = NULL, updated_at = CURRENT_TIMESTAMP`,
+                    [parsedKey.guildId, parsedKey.userId, value.xp || 0, value.level || 0, value.totalXp || 0, normalizedLastMessage, value.rank || 0]
+                );
+                return true;
+
+            case 'economy':
+                await this.query(
+                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at)
+                     VALUES ($1, CURRENT_TIMESTAMP)
+                     ON CONFLICT (id) DO NOTHING`,
+                    [parsedKey.guildId]
+                );
+                
+                await this.query(
+                    `INSERT INTO ${pgConfig.tables.users} (id, created_at)
+                     VALUES ($1, CURRENT_TIMESTAMP)
+                     ON CONFLICT (id) DO NOTHING`,
+                    [parsedKey.userId]
+                );
+                
+                await this.query(
+                    `INSERT INTO ${pgConfig.tables.economy} (guild_id, user_id, balance, bank, data, updated_at)
+                     VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP)
+                     ON CONFLICT (guild_id, user_id) DO UPDATE SET
+                     balance = $3, bank = $4, data = $5, updated_at = CURRENT_TIMESTAMP`,
+                    [parsedKey.guildId, parsedKey.userId, value.wallet ?? value.balance ?? 0, value.bank ?? 0, value]
+                );
+                return true;
+
+            case 'afk_status':
+                await this.query(
+                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at)
+                     VALUES ($1, CURRENT_TIMESTAMP)
+                     ON CONFLICT (id) DO NOTHING`,
+                    [parsedKey.guildId]
+                );
+                
+                await this.query(
+                    `INSERT INTO ${pgConfig.tables.users} (id, created_at)
+                     VALUES ($1, CURRENT_TIMESTAMP)
+                     ON CONFLICT (id) DO NOTHING`,
+                    [parsedKey.userId]
+                );
+                
+                await this.query(
+                    `INSERT INTO ${pgConfig.tables.afk_status} (guild_id, user_id, reason, expires_at)
+                     VALUES ($1, $2, $3, $4)
+                     ON CONFLICT (guild_id, user_id) DO UPDATE SET
+                     reason = $3, expires_at = $4, status_at = CURRENT_TIMESTAMP`,
+                    [parsedKey.guildId, parsedKey.userId, value.reason, (value.expiresAt ?? value.expires_at) ? new Date(value.expiresAt ?? value.expires_at) : null]
+                );
+                return true;
+
+            case 'ticket':
+                await this.query(
+                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at)
+                     VALUES ($1, CURRENT_TIMESTAMP)
+                     ON CONFLICT (id) DO NOTHING`,
+                    [parsedKey.guildId]
+                );
+
+                await this.query(
+                    `INSERT INTO ${pgConfig.tables.tickets} (guild_id, channel_id, data, expires_at)
+                     VALUES ($1, $2, $3, $4)
+                     ON CONFLICT (channel_id) DO UPDATE SET
+                     data = $3, expires_at = $4, updated_at = CURRENT_TIMESTAMP`,
+                    [parsedKey.guildId, parsedKey.channelId, value, ttl ? new Date(Date.now() + ttl * 1000) : null]
+                );
+                return true;
+
+            case 'counters':
+                await this.query(
+                    `INSERT INTO ${pgConfig.tables.guilds} (id, created_at)
+                     VALUES ($1, CURRENT_TIMESTAMP)
+                     ON CONFLICT (id) DO NOTHING`,
+                    [parsedKey.guildId]
+                );
+                
+                const columnCheck = await this.query(`
+                    SELECT column_name
+                    FROM information_schema.columns
+                    WHERE table_name = '${pgConfig.tables.guilds}' AND column_name = 'counters'
+                `);
+                
+                if (columnCheck.rows.length === 0) {
+                    logger.warn('Counters column does not exist, attempting to add it...');
                     try {
-                        await this.pool.query(
-                            `INSERT INTO ${pgConfig.tables.guilds} (id, counters, updated_at) 
-                             VALUES ($1, $2::jsonb, CURRENT_TIMESTAMP) 
-                             ON CONFLICT (id) DO UPDATE SET counters = $2::jsonb, updated_at = CURRENT_TIMESTAMP`,
-                            [parsedKey.guildId, jsonString]
-                        );
-                    } catch (queryError) {
-                        logger.error('PostgreSQL query error', { message: queryError.message, detail: queryError.detail, hint: queryError.hint });
-                        throw queryError;
+                        await this.query(`
+                            ALTER TABLE ${pgConfig.tables.guilds}
+                            ADD COLUMN counters JSONB DEFAULT '[]'
+                        `);
+                        logger.info('Added counters column to guilds table');
+                    } catch (alterError) {
+                        logger.error('Failed to add counters column:', alterError);
+                        throw new Error(`Counters column missing and could not be created: ${alterError.message}`);
                     }
-                    return true;
+                }
                 
-                default:
-                    return false;
-            }
-        } catch (error) {
-            logger.error(`Error setting structured data for ${parsedKey.fullKey}:`, error);
-            return false;
+                logger.debug('Saving counter data to PostgreSQL', { type: typeof value, isArray: Array.isArray(value) });
+
+                const normalizedCounters = Array.isArray(value) ? value : [];
+                const jsonString = JSON.stringify(normalizedCounters);
+
+                try {
+                    await this.query(
+                        `INSERT INTO ${pgConfig.tables.guilds} (id, counters, updated_at)
+                         VALUES ($1, $2::jsonb, CURRENT_TIMESTAMP)
+                         ON CONFLICT (id) DO UPDATE SET counters = $2::jsonb, updated_at = CURRENT_TIMESTAMP`,
+                        [parsedKey.guildId, jsonString]
+                    );
+                } catch (queryError) {
+                    logger.error('PostgreSQL query error', { message: queryError.message, detail: queryError.detail, hint: queryError.hint });
+                    throw queryError;
+                }
+                return true;
+
+            default:
+                throw unsupportedKeyError(parsedKey, 'write');
         }
     }
 
     async deleteStructuredData(parsedKey) {
-        try {
-            switch (parsedKey.type) {
-                case 'guild_config':
-                    await this.pool.query(`DELETE FROM ${pgConfig.tables.guilds} WHERE id = $1`, [parsedKey.guildId]);
-                    return true;
-                
-                case 'guild_birthdays':
-                    await this.pool.query(`DELETE FROM ${pgConfig.tables.birthdays} WHERE guild_id = $1`, [parsedKey.guildId]);
-                    return true;
-                
-                case 'guild_giveaways':
-                    await this.pool.query(`DELETE FROM ${pgConfig.tables.giveaways} WHERE guild_id = $1`, [parsedKey.guildId]);
-                    return true;
-                
-                case 'welcome_config':
-                    await this.pool.query(`DELETE FROM ${pgConfig.tables.welcome_configs} WHERE guild_id = $1`, [parsedKey.guildId]);
-                    return true;
-                
-                case 'leveling_config':
-                    await this.pool.query(`DELETE FROM ${pgConfig.tables.leveling_configs} WHERE guild_id = $1`, [parsedKey.guildId]);
-                    return true;
-                
-                case 'user_level':
-                    await this.pool.query(`DELETE FROM ${pgConfig.tables.user_levels} WHERE guild_id = $1 AND user_id = $2`, [parsedKey.guildId, parsedKey.userId]);
-                    return true;
-                
-                case 'economy':
-                    await this.pool.query(`DELETE FROM ${pgConfig.tables.economy} WHERE guild_id = $1 AND user_id = $2`, [parsedKey.guildId, parsedKey.userId]);
-                    return true;
-                
-                case 'afk_status':
-                    await this.pool.query(`DELETE FROM ${pgConfig.tables.afk_status} WHERE guild_id = $1 AND user_id = $2`, [parsedKey.guildId, parsedKey.userId]);
-                    return true;
-                
-                case 'ticket':
-                    await this.pool.query(`DELETE FROM ${pgConfig.tables.tickets} WHERE guild_id = $1 AND channel_id = $2`, [parsedKey.guildId, parsedKey.channelId]);
-                    return true;
+        switch (parsedKey.type) {
+            case 'guild_config':
+                await this.query(`DELETE FROM ${pgConfig.tables.guilds} WHERE id = $1`, [parsedKey.guildId]);
+                return true;
 
-                case 'counters':
-                    await this.pool.query(
-                        `UPDATE ${pgConfig.tables.guilds} SET counters = '[]'::jsonb, updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
-                        [parsedKey.guildId],
-                    );
-                    return true;
-                
-                default:
-                    return false;
-            }
-        } catch (error) {
-            logger.error(`Error deleting structured data for ${parsedKey.fullKey}:`, error);
-            return false;
+            case 'guild_birthdays':
+                await this.query(`DELETE FROM ${pgConfig.tables.birthdays} WHERE guild_id = $1`, [parsedKey.guildId]);
+                return true;
+
+            case 'guild_giveaways':
+                await this.query(`DELETE FROM ${pgConfig.tables.giveaways} WHERE guild_id = $1`, [parsedKey.guildId]);
+                return true;
+
+            case 'welcome_config':
+                await this.query(`DELETE FROM ${pgConfig.tables.welcome_configs} WHERE guild_id = $1`, [parsedKey.guildId]);
+                return true;
+
+            case 'leveling_config':
+                await this.query(`DELETE FROM ${pgConfig.tables.leveling_configs} WHERE guild_id = $1`, [parsedKey.guildId]);
+                return true;
+
+            case 'user_level':
+                await this.query(`DELETE FROM ${pgConfig.tables.user_levels} WHERE guild_id = $1 AND user_id = $2`, [parsedKey.guildId, parsedKey.userId]);
+                return true;
+
+            case 'economy':
+                await this.query(`DELETE FROM ${pgConfig.tables.economy} WHERE guild_id = $1 AND user_id = $2`, [parsedKey.guildId, parsedKey.userId]);
+                return true;
+
+            case 'afk_status':
+                await this.query(`DELETE FROM ${pgConfig.tables.afk_status} WHERE guild_id = $1 AND user_id = $2`, [parsedKey.guildId, parsedKey.userId]);
+                return true;
+
+            case 'ticket':
+                await this.query(`DELETE FROM ${pgConfig.tables.tickets} WHERE guild_id = $1 AND channel_id = $2`, [parsedKey.guildId, parsedKey.channelId]);
+                return true;
+
+            case 'counters':
+                await this.query(
+                    `UPDATE ${pgConfig.tables.guilds} SET counters = '[]'::jsonb, updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+                    [parsedKey.guildId],
+                );
+                return true;
+
+            default:
+                throw unsupportedKeyError(parsedKey, 'delete');
         }
     }
 
     async disconnect() {
         try {
             if (this.pool) {
+                this.isConnected = false;
                 await this.pool.end();
                 logger.info('PostgreSQL connection closed');
             }

@@ -1,6 +1,6 @@
 # TitanBot - Ultimate Discord Bot
 
-**TitanBot** is a powerful, feature-rich Discord bot designed to enhance your server experience with comprehensive moderation tools, engaging economy systems, utility features, and much more. Built with modern Discord.js v14 and PostgreSQL for optimal performance and data persistence.
+**TitanBot** is a powerful, feature-rich Discord bot designed to enhance your server experience with comprehensive moderation tools, utility features, and much more. Built with modern Discord.js v14 and PostgreSQL for optimal performance and data persistence.
 
 [![Support Server](https://img.shields.io/badge/-Support%20Server-%235865F2?logo=discord&logoColor=white&style=flat-square&logoWidth=20)](https://discord.gg/8kJBYhTGW9)
 [![Discord.js](https://img.shields.io/npm/v/discord.js?style=flat-square&labelColor=%23202225&color=%23202225&logo=npm&logoColor=white&logoWidth=20)](https://www.npmjs.com/package/discord.js)
@@ -29,11 +29,6 @@ TitanBot offers a complete suite of tools for Discord server management and comm
 - **User Notes** - Keep detailed moderation records
 - **Case Management** - View and track all mod actions
 
-### Economy System
-- **Shop & Inventory** - Buy and manage items
-- **Gambling** - Risk it for rewards
-- **Pay System** - Transfer money between users
-
 ### Fun & Entertainment
 - **Random Facts** - Learn something new
 - **Wanted Poster** - Create fun wanted images
@@ -43,11 +38,6 @@ TitanBot offers a complete suite of tools for Discord server management and comm
 - **Claim & Priority** - Staff ticket management
 - **Ticket Limits** - Prevent spam
 - **Transcript System** - Save ticket history
-
-### Server Stats
-- **Member Counter** - Live member count channels
-- **Voice Counters** - Track voice stats
-- **Dynamic Updates** - Real-time channel updates
 
 ### Reaction Roles
 - **Role Assignment** - Self-assignable roles
@@ -67,13 +57,8 @@ TitanBot offers a complete suite of tools for Discord server management and comm
 - **Auto Picking** - Automatic winner selection
 - **Reroll System** - Pick new winners if needed
 
-### Birthday System
-- **Birthday Tracking** - Never miss a birthday
-- **Auto Announcements** - Celebrate automatically
-- **Timezone Support** - Accurate worldwide tracking
-
 ### Utility Tools
-- **Report System** - Report issues to staff
+- **Report System** - Reports are saved first, then posted to the reports channel with retries until they arrive
 - **Todo Lists** - Personal task management
 - **First Message** - Jump to channel's first message
 
@@ -112,7 +97,7 @@ TitanBot is fully containerized for easy deployment.
    ```bash
    cp .env.example .env
    ```
-   Set at minimum `DISCORD_TOKEN`, `CLIENT_ID`, and `GUILD_ID`. Docker Compose also reads `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB` from `.env` (defaults: `titanbot` / `password` / `titanbot`).
+   Set at minimum `DISCORD_TOKEN`, `CLIENT_ID`, and `GUILD_ID`. Also set `POSTGRES_PASSWORD`: it has no default, and Compose refuses to start without it. Use only letters and digits, because it becomes part of a connection URL. `POSTGRES_USER` and `POSTGRES_DB` both default to `titanbot`.
 
 3. **Build and start the containers:**
    ```bash
@@ -124,23 +109,47 @@ TitanBot is fully containerized for easy deployment.
    docker compose ps
    curl http://localhost:3000/health
    ```
+   `/health` returns 200 while PostgreSQL answers and 503 while it does not. `/ready` also checks the Discord login.
 
-This starts the bot and PostgreSQL. The compose file sets `POSTGRES_SSL=false` and `AUTO_MIGRATE=true` for the bundled database. Music uses public Lavalink v4 nodes from `lavalink/nodes.json` by default.
+The bot needs PostgreSQL. If it cannot connect at startup it exits with an error, and Compose restarts it until the database is back. If the database goes away while the bot is running, commands report the failure instead of losing data, and work again once it returns. The bot checks the database every minute. After three failed checks in a row it exits with an error so that Compose starts it again.
+
+The `backup` service saves the database to `./backups` when it starts and once a day, and keeps 7 days. `docker logs titanbot-backup` shows whether the last one worked. The files are on the same machine as the database, so copy them somewhere else too. To restore one into the running database, stop the bot and run:
+
+```bash
+docker compose stop bot
+docker compose exec backup sh -c 'pg_restore --clean --if-exists --no-owner --no-privileges --dbname="$PGDATABASE" /backups/<file>.dump'
+docker compose start bot
+```
+
+This starts the bot and PostgreSQL. The compose file sets `POSTGRES_SSL=false` and `AUTO_MIGRATE=true` for the bundled database. Music stays off until you configure a Lavalink server (see below).
+
+### Automod
+
+Discord AutoMod does the filtering. This creates three rules: mention spam (more than five mentions in one message, plus Discord's mention raid protection), Discord's own spam filter, and a doxxing watchlist (phone numbers, emails, street addresses and set phrases). The first two block the message and alert staff. The watchlist only alerts.
+
+```bash
+npm run automod:setup -- <staff-queue channel ID>           # shows what would change
+npm run automod:setup -- <staff-queue channel ID> --apply   # makes the changes
+```
+
+The bot needs **Manage Server** while the script runs, and you can remove it afterwards. Rules you made yourself are never changed.
+
+The bot itself adds two alerts that AutoMod cannot do: five joins within a minute, and five mentions by one member within ten seconds. They go to the reports channel and take no action.
 
 ### Music
 
 Music uses [Lavalink v4](https://github.com/lavalink-devs/Lavalink) via [Riffy](https://github.com/riffy-rb/riffy), similar to [Musicify](https://github.com/codebymitch/Musicify).
 
-1. By default, the bot loads multiple public v4 SSL nodes from [`lavalink/nodes.json`](lavalink/nodes.json) (sourced from [lavalink.darrennathanael.com](https://lavalink.darrennathanael.com/SSL/Lavalink-SSL/)). Edit that file to add or remove nodes.
-2. To self-host Lavalink instead, run `docker compose --profile local-lavalink up -d` and set single-node env vars in `.env`:
+1. The bot only uses Lavalink servers you configure. There are no public servers by default: their operators can see what your server plays and can go away at any time.
+2. To run Lavalink on the same machine, set these in `.env` with your own long random password, then run `docker compose --profile local-lavalink up -d`:
    ```env
    LAVALINK_HOST=lavalink
    LAVALINK_PORT=2333
-   LAVALINK_PASSWORD=youshallnotpass
+   LAVALINK_PASSWORD=
    LAVALINK_SECURE=false
    ```
-   Remove or rename `lavalink/nodes.json` so the bot falls back to those env vars.
-3. Override nodes inline with `LAVALINK_NODES` (JSON array) or point at another file with `LAVALINK_NODES_FILE`.
+   For a server on another machine, set `LAVALINK_HOST` to its private network address (for example over WireGuard or Tailscale). Do not open port 2333 to the internet. The bot refuses an empty password and Lavalink's example password, `youshallnotpass`.
+3. For several servers, leave `LAVALINK_HOST` empty and set `LAVALINK_NODES` (a JSON array) or point `LAVALINK_NODES_FILE` at a JSON file. When `LAVALINK_HOST` is set, both are ignored. The startup log says which setting is in use.
 4. Use `/play <song>` from a voice channel, or `/join` to connect without playing. Prefix shortcuts: `join`, `np`, `leave`, `pause`, `resume`, `skip`, `stop`, `volume <0-100>`, or `music <subcommand>`. Use `/nowplaying` and `/queue` for status; `/music` for loop, shuffle, seek, and other controls.
 
 ### Using GitHub Container Registry
@@ -155,8 +164,8 @@ docker pull ghcr.io/codebymitch/titanbot:main
 ## Manual Installation Steps
 
 ### Prerequisites
-- Node.js 20.10.0 or higher
-- PostgreSQL server (recommended) or memory storage fallback
+- Node.js 24.21.0 (pinned in `.nvmrc`)
+- PostgreSQL server (required)
 - Discord bot application with proper intents
 
 1. **Clone the Repository**
@@ -190,6 +199,8 @@ docker pull ghcr.io/codebymitch/titanbot:main
    POSTGRES_PASSWORD=yourpassword
    ```
 
+   `MODERATOR_IDS` (optional): comma-separated Discord user IDs to mention on every `/report`, next to the server owner.
+
    Production note:
    - `NODE_ENV=production`
    - `LOG_LEVEL=warn` for a clean production console (critical issues + startup status)
@@ -218,11 +229,11 @@ Slash commands are registered **globally** on startup (via `CLIENT_ID`), so the 
 
 Notes:
 - Global slash commands may take up to about an hour to propagate on first deploy
-- Each server has **isolated** data: config, economy, tickets, leveling, dashboards, warnings, etc. (all keys are scoped as `guild:{guildId}:...`)
+- Each server has **isolated** data: config, tickets, leveling, dashboards, warnings, etc. (all keys are scoped as `guild:{guildId}:...`)
 - In the [Discord Developer Portal](https://discord.com/developers/applications), ensure your bot is not restricted to a single guild if you plan to invite it elsewhere
 - Generate an OAuth2 invite URL from the [Discord Developer Portal](https://discord.com/developers/applications) (OAuth2 → URL Generator, scopes: `bot` and `applications.commands`)
 
-4. **Setup PostgreSQL Database** (Optional but recommended)
+4. **Setup PostgreSQL Database** (required)
    ```bash
    # Create database and user
    createdb titanbot
@@ -243,8 +254,11 @@ Notes:
 
 > **Note on database migrations:** Schema tables and legacy key migrations run
 > **automatically on startup**, so` managed hosts like **Railway** need no manual
-> migration step — just deploy/restart. To disable auto-migration set
-> `AUTO_MIGRATE=false`. You can still run a manual key migration locally with
+> migration step — just deploy/restart. Take a backup first (`docker compose restart backup` makes one
+> now, see `docker logs titanbot-backup`): the bot before an upgrade
+> cannot use an upgraded database. To disable auto-migration set `AUTO_MIGRATE=false` and
+> run `npm run migrate` before each start of a new version; the bot refuses to start
+> until you do. You can still run a manual key migration locally with
 > `node scripts/migrate-keys.js --dry-run` (preview) or `node scripts/migrate-keys.js`.
 <a name="bot-intents"></a>
 

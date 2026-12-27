@@ -17,6 +17,7 @@ import {
     deleteApplication
 } from '../../utils/database.js';
 import { InteractionHelper } from '../../utils/interactionHelper.js';
+import { getRoleGrantProblem, grantRoleIfSafe } from '../../utils/roleSafety.js';
 import appDashboard from './modules/app_dashboard.js';
 
 function getApplicationStatusPresentation(statusValue) {
@@ -236,6 +237,12 @@ async function handleSetup(interaction) {
         return;
     }
 
+    const problem = getRoleGrantProblem(role);
+    if (problem) {
+        await replyUserError(submitted, { type: ErrorTypes.VALIDATION, message: problem });
+        return;
+    }
+
     const existingRoles = await getApplicationRoles(interaction.client, interaction.guild.id);
     if (existingRoles.some(r => r.roleId === roleId)) {
         await replyUserError(submitted, { type: ErrorTypes.CONFIGURATION, message: `The role ${role} is already configured as an application.` });
@@ -432,13 +439,16 @@ async function handleReview(interaction) {
                 }
             }
 
+            let roleGiven = true;
             if (isApprove) {
                 try {
                     const member = await interaction.guild.members.fetch(
                         application.userId,
                     );
-                    await member.roles.add(application.roleId);
+                    const role = await interaction.guild.roles.fetch(application.roleId).catch(() => null);
+                    roleGiven = await grantRoleIfSafe(member, role, 'Application approved');
                 } catch (error) {
+                    roleGiven = false;
                     logger.error('Failed to assign role to approved applicant', {
                         error: error.message,
                         userId: application.userId,
@@ -452,7 +462,8 @@ async function handleReview(interaction) {
                 embeds: [
                     successEmbed(
                         `Application ${status}`,
-                        `The application has been **${status}**.`,
+                        `The application has been **${status}**.`
+                            + (roleGiven ? '' : '\n\n⚠️ I could not give them the role, so please check it and add it by hand.'),
                     ),
                 ],
                 flags: ["Ephemeral"],

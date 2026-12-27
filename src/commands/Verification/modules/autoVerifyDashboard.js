@@ -16,9 +16,10 @@ import {
 import { InteractionHelper } from '../../../utils/interactionHelper.js';
 import { successEmbed } from '../../../utils/embeds.js';
 import { logger } from '../../../utils/logger.js';
-import { TitanBotError, ErrorTypes, replyUserError } from '../../../utils/errorHandler.js';
+import { TitanBotError, ErrorTypes, handleInteractionError, replyUserError } from '../../../utils/errorHandler.js';
 import { getGuildConfig, setGuildConfig } from '../../../services/config/guildConfig.js';
 import { getWelcomeConfig } from '../../../utils/database.js';
+import { getRoleGrantProblem } from '../../../utils/roleSafety.js';
 import { validateAutoVerifyCriteria } from '../../../services/verificationService.js';
 import { botHasPermission } from '../../../utils/permissionGuard.js';
 
@@ -256,8 +257,15 @@ export default {
                         await handleCriteria(btnInteraction, interaction, guildConfig, guildId, client);
                     } else if (btnInteraction.customId === `autoverify_cfg_toggle_${guildId}`) {
                         await btnInteraction.deferUpdate().catch(() => null);
-                        guildConfig.verification.autoVerify.enabled = !guildConfig.verification.autoVerify.enabled;
-                        await setGuildConfig(client, guildId, guildConfig);
+                        const { autoVerify } = guildConfig.verification;
+                        const previous = autoVerify.enabled;
+                        autoVerify.enabled = !previous;
+                        try {
+                            await setGuildConfig(client, guildId, guildConfig);
+                        } catch (error) {
+                            autoVerify.enabled = previous;
+                            throw error;
+                        }
                         
                         await btnInteraction.followUp({
                             embeds: [
@@ -272,7 +280,8 @@ export default {
                         await refreshDashboard(interaction, guildConfig, guildId, client);
                     }
                 } catch (err) {
-                    logger.debug('Button interaction error:', err.message);
+                    logger.error('Auto-verify dashboard button error:', err);
+                    await handleInteractionError(btnInteraction, err, { type: 'button', handler: 'autoverify_dashboard' });
                 }
             });
 
@@ -418,20 +427,9 @@ async function handleRole(selectInteraction, rootInteraction, guildConfig, guild
         await roleInteraction.deferUpdate();
         const role = roleInteraction.roles.first();
 
-        if (role.id === rootInteraction.guild.id || role.managed) {
-            await replyUserError(roleInteraction, {
-                type: ErrorTypes.VALIDATION,
-                message: 'Please choose a normal assignable role (not @everyone or a bot-managed role).',
-            });
-            return;
-        }
-
-        const botMember = rootInteraction.guild.members.me;
-        if (role.position >= botMember.roles.highest.position) {
-            await replyUserError(roleInteraction, {
-                type: ErrorTypes.PERMISSION,
-                message: 'The selected role must be below my highest role in the server role hierarchy.',
-            });
+        const problem = getRoleGrantProblem(role);
+        if (problem) {
+            await replyUserError(roleInteraction, { type: ErrorTypes.VALIDATION, message: problem });
             return;
         }
 

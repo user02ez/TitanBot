@@ -12,10 +12,11 @@ Root
 - scripts/                    -> utility/maintenance scripts (backup, restore, migrate)
 - logs/                       -> runtime log output
 - src/                        -> main bot application code
-- tests/                      -> unit tests (run via npm test)
+- tests/                      -> unit tests (npm test) and database tests (npm run test:integration)
 
 src/
 - app.js                      -> creates client, initializes systems, starts web server
+- scheduledJobs.js            -> every recurring job (cron)
 
 - commands/                   -> slash command categories by feature
   - Core/                     -> help, ping, stats, uptime, invite
@@ -24,13 +25,11 @@ src/
     - modules/logging_dashboard.js
     - modules/logging_setchannel.js
   - Ticket/                   -> support ticket system + dashboard
-  - ServerStats/              -> server stats channel system
-  - Economy/                  -> economy system
   - Moderation/               -> moderation/admin commands
   - Verification/             -> member verification flow
   - JoinToCreate/             -> dynamic voice channel creation
   - Reaction_roles/           -> automatic role assignment
-  - Birthday/, Fun/, Giveaway/, Leveling/, Search/, Tools/, Utility/, Welcome/
+  - Fun/, Giveaway/, Leveling/, Search/, Tools/, Utility/, Welcome/
 
 - config/                     -> centralized configuration modules
 - events/                     -> Discord event listeners

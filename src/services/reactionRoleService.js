@@ -2,19 +2,10 @@
 
 import { logger } from '../utils/logger.js';
 import { createError, ErrorTypes } from '../utils/errorHandler.js';
+import { getRoleGrantProblem } from '../utils/roleSafety.js';
 import { getReactionRoleKey, getReactionRolesPrefix } from '../utils/database/keys.js';
 
 const MAX_ROLES_PER_MESSAGE = 25;
-
-const DANGEROUS_PERMISSIONS = [
-    'Administrator',
-    'ManageGuild',
-    'ManageRoles',
-    'ManageChannels',
-    'ManageWebhooks',
-    'BanMembers',
-    'KickMembers'
-];
 
 function validateGuildId(guildId) {
     if (!guildId || typeof guildId !== 'string' || !/^\d{17,19}$/.test(guildId)) {
@@ -49,17 +40,6 @@ function validateRoleId(roleId) {
     }
 }
 
-export function hasDangerousPermissions(role) {
-    if (!role || !role.permissions) return false;
-    
-    for (const permission of DANGEROUS_PERMISSIONS) {
-        if (role.permissions.has(permission)) {
-            return true;
-        }
-    }
-    return false;
-}
-
 async function validateRoleSafety(client, guildId, roleId) {
     const guild = client.guilds?.cache?.get(guildId) || await client.guilds?.fetch?.(guildId).catch(() => null);
     if (!guild) {
@@ -81,22 +61,13 @@ async function validateRoleSafety(client, guildId, roleId) {
         );
     }
 
-    if (hasDangerousPermissions(role)) {
+    const problem = getRoleGrantProblem(role);
+    if (problem) {
         throw createError(
-            `Dangerous role permission detected: ${roleId}`,
+            `Role cannot be assigned: ${roleId}`,
             ErrorTypes.PERMISSION,
-            'For security reasons, high-privilege roles cannot be assigned through reaction roles.',
-            { guildId, roleId, roleName: role.name, dangerousPermissions: DANGEROUS_PERMISSIONS }
-        );
-    }
-
-    const botHighestRole = guild.members.me?.roles?.highest;
-    if (!botHighestRole || role.position >= botHighestRole.position) {
-        throw createError(
-            `Role above bot hierarchy: ${roleId}`,
-            ErrorTypes.PERMISSION,
-            'I cannot assign this role because it is equal to or above my highest role.',
-            { guildId, roleId, rolePosition: role.position, botRolePosition: botHighestRole?.position }
+            problem,
+            { guildId, roleId, rolePosition: role.position }
         );
     }
 }
@@ -356,7 +327,7 @@ export async function getAllReactionRoleMessages(client, guildId) {
                 }
             } catch (dataError) {
                 logger.warn(`Error getting data for reaction role key ${key}:`, dataError);
-                
+                throw dataError;
             }
         }
 

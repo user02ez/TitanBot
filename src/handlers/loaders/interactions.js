@@ -7,6 +7,9 @@ import { logger } from '../../utils/logger.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
+// Buttons of the modules in EXCLUDED_COMMAND_DIRS (commandLoader.js).
+const EXCLUDED_BUTTON_DIRS = new Set(['counter']);
+
 const interactionTypes = ['buttons', 'selectMenus', 'modals'];
 
 async function getAllInteractionFiles(directory, fileList = []) {
@@ -16,6 +19,7 @@ async function getAllInteractionFiles(directory, fileList = []) {
     const entryPath = join(directory, entry.name);
 
     if (entry.isDirectory()) {
+      if (EXCLUDED_BUTTON_DIRS.has(entry.name)) continue;
       await getAllInteractionFiles(entryPath, fileList);
     } else if (entry.name.endsWith('.js')) {
       fileList.push(entryPath);

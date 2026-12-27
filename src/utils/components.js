@@ -3,20 +3,6 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder } from 'discord.js';
 import { getColor } from '../config/bot.js';
 
-export function getConfirmationButtons(customIdPrefix = 'confirm') {
-    return new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-            .setCustomId(`${customIdPrefix}_yes`)
-            .setLabel('Confirm')
-            .setStyle(ButtonStyle.Success)
-            .setEmoji('✅'),
-        new ButtonBuilder()
-            .setCustomId(`${customIdPrefix}_no`)
-            .setLabel('Cancel')
-            .setStyle(ButtonStyle.Danger)
-            .setEmoji('❌')
-    );
-}
 
 export function getPaginationRow(customIdPrefix = 'page', currentPage = 1, totalPages = 1) {
     return new ActionRowBuilder().addComponents(
