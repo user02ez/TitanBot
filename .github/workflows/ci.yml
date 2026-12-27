@@ -10,7 +10,9 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  # A unique name, so a branch rule can require it. Docker Publish also has a job called
+  # "test", which is skipped on forks, and GitHub counts a skipped job as passed.
+  unit-and-integration:
     runs-on: ubuntu-latest
 
     steps:
